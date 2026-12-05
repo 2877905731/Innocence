@@ -25,13 +25,13 @@ Innocence 当前以 Flutter + Spring Boot 为主线，覆盖 Windows 桌面端�
 
 | 平台 | 下载 | 范围 |
 |---|---|---|
-| Windows x64 · v1.3.4 | [安装器](https://github.com/2877905731/Innocence/releases/download/v1.3.4/Innocence-v1.3.4-windows-x64-setup.exe) · [便携 ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.4/Innocence-v1.3.4-windows-x64-portable.zip) | 联网版，安装器尚未代码签名 |
-| Android 7.0+ · v1.3.4 | [联网 APK](https://github.com/2877905731/Innocence/releases/download/v1.3.4/Innocence-v1.3.4-android-online.apk) | 自定义计时、手动番茄学习入账、多对话与新字标；原发行证书 |
-| 鸿蒙平板联网版 · v1.3.4 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.4-harmonyos.1) | 未签名 AOT，需自己的设备 Profile／签名及 DevEco/HDC |
+| Windows x64 · v1.3.5 | [安装器](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-setup.exe) · [便携 ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-portable.zip) | 联网版，安装器尚未代码签名 |
+| Android 7.0+ · v1.3.5 | [联网 APK](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-android-online.apk) | 自定义计时、手动番茄学习入账、多对话与新字标；原发行证书 |
+| 鸿蒙平板联网版 · v1.3.6 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.6-harmonyos.1) | 未签名 AOT，需自己的设备 Profile／签名及 DevEco/HDC |
 
-[Android v1.3.4 发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.4) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.4/SHA256SUMS.txt) · [Windows v1.3.4](https://github.com/2877905731/Innocence/releases/tag/v1.3.4) · [历史离线版](https://github.com/2877905731/Innocence/releases/tag/v1.2.6) · [更新日志](CHANGELOG.md)
+[Android v1.3.5 发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.5/SHA256SUMS.txt) · [Windows v1.3.5](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [历史离线版](https://github.com/2877905731/Innocence/releases/tag/v1.2.6) · [更新日志](CHANGELOG.md)
 
-v1.3.4恢复专注绑定手动番茄，统一学习入账；新增后台安装包上传/发布/下架与在线账号的软件更新。Windows/Android校验后接系统安装器，鸿蒙开发包明确提示电脑签名覆盖。1.3.3及以前需先手动覆盖本版一次；原年度助手、多对话、主题字标、独立会话和本机资料确认导入保留。
+v1.3.5 支持手动调整今日任务、年度任务及子任务的顺序。在线账号可在「设置 → 关于与维护 → 软件更新」检查更新。1.3.3 及以前的版本需先手动覆盖升级。
 
 首次进入可登录服务器邮箱账号或选择本机模式。本机资料保存在设备，卸载／清除数据会丢失；此前开发Debug APK与正式版签名不同，不能直接覆盖。真实HTTPS登录/导入/跨用户拒绝和三类会话已核对，实体手机/OEM/Vulkan及长期容量矩阵继续待验。
 
@@ -44,7 +44,7 @@ v1.3.4恢复专注绑定手动番茄，统一学习入账；新增后台安装�
 - 已具备认证、资料、设置、备忘录、统计、通知、好友和团队等主要交互骨架。
 - 后端业务数据按当前登录用户隔离。
 - Windows 聊天助手支持填地址与 Key 获取模型、选择连接及经确认的本机工具操作；真实供应商与完整设备矩阵继续验收。
-- 鸿蒙平板提供[ARM64 Release 联网包](https://github.com/2877905731/Innocence/releases/tag/v1.3.4-harmonyos.1)，复用PC全屏页面，启用INTERNET权限及独立tablet槽位/HUKS加密仓储。公开包需接收者自行签名；个人签名包不公开。网页分发与HAP点文件直装的区别见[安装说明](client/flutter_app/harmonyos/INSTALL.zh-CN.md)。完整实体业务/恢复/性能矩阵继续待验。
+- 鸿蒙平板支持普通专注与独立番茄的实况窗倒计时和后台完成提醒。公开 HAP 需使用匹配设备的 Profile 签名后通过电脑安装。[发布说明与验证范围](https://github.com/2877905731/Innocence/releases/tag/v1.3.6-harmonyos.1)
 
 ## 仓库结构
 

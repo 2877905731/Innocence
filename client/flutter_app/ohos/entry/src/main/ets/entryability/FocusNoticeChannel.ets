@@ -234,41 +234,9 @@ export class FocusNoticeChannel implements MethodCallHandler {
     if (!bound) await this.stopPomodoro();
     let liveResultCode = 0;
     try {
-      // The submitted TIMER scenario is bounded to eight hours per live view.
-      if ((paused ? remaining : seconds) > 28800) throw new Error('timer_live_duration_out_of_scope');
-      if (this.qaLiveRightsDenied) {
-        liveResultCode = 1003500005;
-        throw new Error('qa_live_rights_denied');
-      }
-      const live: liveViewManager.LiveView = {
-        id: FocusNoticeChannel.LIVE_ID,
-        event: 'TIMER',
-        isMute: true,
-        timer: { time: paused ? remaining * 1000 : seconds * 1000, isCountdown: true, isPaused: paused },
-        liveViewData: {
-          primary: {
-            title: title,
-            content: [{ text: '${placeholder.timer}' }],
-            // API26 runtime requires layoutData even though the SDK marks it optional.
-            layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_DEFAULT },
-            keepTime: 0,
-            aliveTime: paused ? 28800 : seconds,
-            clickAction: click
-          },
-          capsule: { type: liveViewManager.CapsuleType.CAPSULE_TYPE_TIMER, status: 1,
-            icon: await this.capsuleIcon(), backgroundColor: '#FF242424',
-            isContentDisplayed: true, isTailIconDisplayed: false,
-            content: title, time: paused ? remaining * 1000 : seconds * 1000,
-            isCountdown: true, isPaused: paused }
-        }
-      };
-      let exists = false;
-      try { await liveViewManager.getActiveLiveView(FocusNoticeChannel.LIVE_ID); exists = true; } catch (_) {}
-      const response = exists ? await liveViewManager.updateLiveView(live) : await liveViewManager.startLiveView(live);
-      if (response.resultCode !== 0) {
-        liveResultCode = response.resultCode;
-        throw new Error('live_countdown_unavailable');
-      }
+      liveResultCode = await this.showTimer(FocusNoticeChannel.LIVE_ID, paused ? remaining : seconds,
+        paused, chinese, click, title, chinese ? '专注' : 'Focus', '#FF24384B');
+      if (liveResultCode !== 0) throw new Error('live_countdown_unavailable');
       this.lastLiveError = '';
       await this.cancelNotice(FocusNoticeChannel.RUNNING_ID);
       const status = pomodoroReady
@@ -341,23 +309,6 @@ export class FocusNoticeChannel implements MethodCallHandler {
         (active && (key.length === 0 || reference <= 0))) {
       result.error('invalid_arguments', 'Invalid timer.', null); return;
     }
-    const store = await preferences.getPreferences(this.context, { name: 'independent_pomodoro' });
-    const reminders = await store.get('reminders', []) as number[];
-    for (const id of reminders) {
-      try { await reminderAgentManager.cancelReminder(id); } catch (_) {}
-    }
-    await store.put('reminders', [] as number[]);
-    const changed = (await store.get('key', '') as string) !== key;
-    if (!active || changed) {
-      await this.stopPomodoro(true);
-      await store.put('completedToken', '');
-    }
-    await store.put('key', key);
-    await store.flush();
-    if (!active) { await this.cancelNotice(7319); result.success('available'); return; }
-    if (!(await notificationManager.isNotificationEnabled())) {
-      await this.stopPomodoro(true); result.success('permissionRequired'); return;
-    }
     const now = Date.now();
     const effective = Math.min(duration, elapsed + (paused || awaiting ? 0 : Math.max(0, now - reference)));
     const stopAt = args.get('stopAtMs') as number | undefined;
@@ -365,6 +316,35 @@ export class FocusNoticeChannel implements MethodCallHandler {
       typeof stopAt === 'number' && stopAt > 0 && !paused ? stopAt - now : duration));
     const done = awaiting || (!paused && remainingMs === 0);
     const deadline = now + remainingMs;
+    const token = `${key}/${cycle}/${stage}`;
+    const store = await preferences.getPreferences(this.context, { name: 'independent_pomodoro' });
+    const reminders = await store.get('reminders', []) as number[];
+    const scheduledToken = await store.get('scheduledToken', '') as string;
+    const scheduledDeadline = await store.get('scheduledDeadline', 0) as number;
+    const completingScheduledStage = active && done && token === scheduledToken;
+    if (scheduledToken.length > 0 && (completingScheduledStage || now >= scheduledDeadline)) {
+      // Restore can send an idle snapshot before it loads the elapsed stage. Keep
+      // its delivery receipt even when the user already dismissed the notification.
+      await store.put('completedToken', scheduledToken);
+    }
+    if (!completingScheduledStage) {
+      for (const id of reminders) {
+        try { await reminderAgentManager.cancelReminder(id); } catch (_) {}
+      }
+    }
+    await store.put('reminders', [] as number[]);
+    await store.delete('scheduledToken');
+    await store.delete('scheduledDeadline');
+    const changed = (await store.get('key', '') as string) !== key;
+    if (!active || changed) {
+      await this.stopPomodoro(true);
+    }
+    await store.put('key', key);
+    await store.flush();
+    if (!active) { await this.cancelNotice(7319); result.success('available'); return; }
+    if (!(await notificationManager.isNotificationEnabled())) {
+      await this.stopPomodoro(true); result.success('permissionRequired'); return;
+    }
     const click = await wantAgent.getWantAgent({
       wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: 'EntryAbility' }],
       operationType: wantAgent.OperationType.START_ABILITY, requestCode: 7318,
@@ -376,7 +356,6 @@ export class FocusNoticeChannel implements MethodCallHandler {
       (stage === 'break' ? 'Round complete. Open the app to start the next study round.' : 'Study stopped. Open the app to start your break or next round.');
     if (done) {
       await this.stopPomodoro(true);
-      const token = `${key}/${cycle}/${stage}`;
       if ((await store.get('completedToken', '') as string) !== token) {
         await notificationManager.publish({ id: 7319,
           content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
@@ -403,6 +382,8 @@ export class FocusNoticeChannel implements MethodCallHandler {
         };
         const id = await reminderAgentManager.publishReminder(reminder);
         await store.put('reminders', [id]);
+        await store.put('scheduledToken', token);
+        await store.put('scheduledDeadline', deadline);
         await store.flush();
       } catch (_) { backgroundReady = false; }
     }
@@ -516,34 +497,47 @@ export class FocusNoticeChannel implements MethodCallHandler {
     await this.cancelNotice(independent ? 7318 : FocusNoticeChannel.POMODORO_SNAPSHOT_ID);
   }
 
+  private async showTimer(id: number, seconds: number, paused: boolean, chinese: boolean,
+    click: WantAgent, title: string, label: string, color: string, cycleText: string = ''): Promise<number> {
+    if (seconds > 28800) throw new Error('timer_live_duration_out_of_scope');
+    if (this.qaLiveRightsDenied) return 1003500005;
+    const timeMs = seconds * 1000;
+    const content: liveViewManager.RichText[] = [{ text: '${placeholder.timer}' }];
+    if (cycleText.length > 0) content.push({ text: ` · ${cycleText}` });
+    const live: liveViewManager.LiveView = {
+      id: id, event: 'TIMER', isMute: true,
+      timer: { time: timeMs, isCountdown: true, isPaused: paused },
+      liveViewData: {
+        primary: { title: title, content: content,
+          // API26 requires an explicit layout even for the system default template.
+          layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_DEFAULT },
+          keepTime: 0, aliveTime: paused ? 28800 : Math.max(15, seconds), clickAction: click },
+        capsule: { type: liveViewManager.CapsuleType.CAPSULE_TYPE_TIMER, status: 1,
+          icon: await this.capsuleIcon(), backgroundColor: paused ? '#FF484950' : color,
+          isContentDisplayed: true, isTailIconDisplayed: false,
+          content: paused ? label + (chinese ? '暂停' : ' paused') : label,
+          time: timeMs, isCountdown: true, isPaused: paused }
+      }
+    };
+    let exists = false;
+    try { await liveViewManager.getActiveLiveView(id); exists = true; } catch (_) {}
+    const response = exists ? await liveViewManager.updateLiveView(live) : await liveViewManager.startLiveView(live);
+    return response.resultCode;
+  }
+
   private async publishPomodoro(stage: string, cycle: number, deadline: number, remaining: number,
     paused: boolean, chinese: boolean, click: WantAgent, totalDeadline: number, independent: boolean = false): Promise<boolean> {
     const liveId = independent ? 7317 : FocusNoticeChannel.POMODORO_LIVE_ID;
     const snapshotId = independent ? 7318 : FocusNoticeChannel.POMODORO_SNAPSHOT_ID;
-    const title = chinese ? `番茄 · ${stage === 'break' ? '休息' : '学习'}${paused ? ' · 已暂停' : ''}` :
-      `Pomodoro · ${stage === 'break' ? 'Break' : 'Study'}${paused ? ' · Paused' : ''}`;
+    const label = stage === 'break' ? (chinese ? '休息' : 'Break') : (chinese ? '学习' : 'Study');
+    const title = chinese ? `番茄 · ${label}${paused ? ' · 已暂停' : ''}` :
+      `Pomodoro · ${label}${paused ? ' · Paused' : ''}`;
     const cycleText = chinese ? `第 ${cycle} 轮` : `Cycle ${cycle}`;
     const seconds = paused ? remaining : Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
     try {
-      if (seconds > 28800) throw new Error('timer_live_duration_out_of_scope');
-      if (this.qaLiveRightsDenied) throw new Error('qa_live_rights_denied');
-      const live: liveViewManager.LiveView = {
-        id: liveId, event: 'TIMER', isMute: true,
-        timer: { time: seconds * 1000, isCountdown: true, isPaused: paused },
-        liveViewData: {
-          primary: { title: title, content: [{ text: cycleText }, { text: '${placeholder.timer}' }],
-            layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_DEFAULT }, keepTime: 0,
-            aliveTime: paused ? 28800 : seconds, clickAction: click },
-          capsule: { type: liveViewManager.CapsuleType.CAPSULE_TYPE_TIMER, status: 1,
-            icon: await this.capsuleIcon(), backgroundColor: '#FF242424',
-            isContentDisplayed: true, isTailIconDisplayed: false, content: title,
-            time: seconds * 1000, isCountdown: true, isPaused: paused }
-        }
-      };
-      let exists = false;
-      try { await liveViewManager.getActiveLiveView(liveId); exists = true; } catch (_) {}
-      const response = exists ? await liveViewManager.updateLiveView(live) : await liveViewManager.startLiveView(live);
-      if (response.resultCode !== 0) throw new Error('pomodoro_live_unavailable');
+      const code = await this.showTimer(liveId, seconds, paused, chinese, click, title, label,
+        stage === 'break' ? '#FF225550' : '#FF39365A', cycleText);
+      if (code !== 0) throw new Error('pomodoro_live_unavailable');
       await this.cancelNotice(snapshotId);
       return true;
     } catch (_) {

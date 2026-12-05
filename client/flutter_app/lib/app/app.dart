@@ -425,14 +425,14 @@ class _InnocenceAppState extends State<InnocenceApp> {
           : 'Live countdown and background alerts are unavailable. The notification shows a snapshot. Keep the app in the foreground.',
       FocusNoticeStatus.liveCountdownRightsRequired => zh
           ? (widget.sessionController.focusSession.paused
-              ? '专注已暂停；实时倒计时需要为应用开通华为实况窗权益。'
-              : '到点提醒已设置；实时倒计时需要为应用开通华为实况窗权益。')
+              ? '专注已暂停，当前设备的实况窗暂不可用。通知栏可查看剩余时间。'
+              : '到点提醒已设置，当前设备的实况窗暂不可用。通知栏可查看预计结束时间。')
           : (widget.sessionController.focusSession.paused
-              ? 'Timer is paused. Live countdown requires Huawei Live View rights for this app.'
-              : 'Completion alert is set. Live countdown requires Huawei Live View rights for this app.'),
+              ? 'Timer paused. Live View is unavailable on this device. See the notification for the remaining time.'
+              : 'Completion alert set. Live View is unavailable on this device. See the notification for the end time.'),
       FocusNoticeStatus.backgroundAndLiveRightsRequired => zh
-          ? '实时倒计时需要为应用开通华为实况窗权益；后台到点提醒暂不可用，请保持应用在前台。'
-          : 'Live countdown requires Huawei Live View rights for this app. Background alerts are unavailable; keep the app in the foreground.',
+          ? '当前设备的实况窗和后台到点提醒暂不可用。请保持应用在前台以接收完成提醒。'
+          : 'Live View and background alerts are unavailable on this device. Keep the app in the foreground for a completion alert.',
       _ => zh
           ? '系统计时提醒未能开启，请检查系统通知设置。'
           : 'Timer alerts could not be enabled. Check system notification settings.',
