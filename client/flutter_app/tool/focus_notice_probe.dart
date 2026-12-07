@@ -31,6 +31,16 @@ class _FocusNoticeProbeState extends State<FocusNoticeProbe>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _bridge.setTimerControlHandler((call) async {
+      final args = call.arguments;
+      if (call.method != 'timerControl' ||
+          args is! Map ||
+          args['key'] != '$_owner/${_session.sessionId}' ||
+          !_session.active ||
+          args['paused'] != _session.paused) return;
+      if (args['command'] == 'togglePause') await _pauseOrResume();
+      if (args['command'] == 'finish' && _session.paused) await _cancel();
+    });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _advance());
   }
 
@@ -142,6 +152,7 @@ class _FocusNoticeProbeState extends State<FocusNoticeProbe>
 
   @override
   void dispose() {
+    _bridge.setTimerControlHandler(null);
     _ticker?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

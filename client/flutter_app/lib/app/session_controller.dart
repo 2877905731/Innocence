@@ -112,6 +112,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         onBoundFinish: finishFocusSession,
         boundFocus: () => _focusSession.active ? _focusSession : null,
         onRecorded: _recordPomodoroStudies);
+    _focusNoticeBridge.setTimerControlHandler(_handleTimerControl);
     WidgetsBinding.instance.addObserver(this);
     updates = UpdateController(
         session: () => _status == SessionStatus.authenticated &&
@@ -1750,9 +1751,15 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> finishFocusSession() async {
+  Future<void> finishFocusSession() => _finishFocusSession();
+
+  Future<void> _finishFocusSession({bool Function()? stillCurrent}) async {
+    final owner = _focusOwner;
+    final sessionId = _focusSession.sessionId;
     await pomodoro.checkpoint();
+    if (stillCurrent?.call() == false) return;
     if (_focusSession.manualPomodoro) await pomodoro.finish(fromFocus: true);
+    if (owner != _focusOwner || sessionId != _focusSession.sessionId) return;
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
       await _runBusyAction(() async {
@@ -1845,9 +1852,67 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }, fallbackMessage: _message('保存番茄闹钟失败。', 'Failed to save pomodoro.'));
   }
 
-  Future<void> toggleFocusPause() async {
+  Future<void> _handleTimerControl(MethodCall call) async {
+    if (call.method != 'timerControl') throw MissingPluginException();
+    final args = call.arguments;
+    if (args is! Map ||
+        (args['command'] != 'togglePause' && args['command'] != 'finish') ||
+        (args['command'] == 'finish' && args['paused'] != true) ||
+        args['paused'] is! bool ||
+        args['independent'] is! bool ||
+        _disposed ||
+        _isBusy ||
+        pomodoro.busy ||
+        _focusOwner == null) return;
+
+    bool matchesTimer() {
+      if (_disposed || _isBusy || _focusOwner == null) return false;
+      if (args['independent'] == true) {
+        final timer = pomodoro.timer;
+        return timer.active &&
+            timer.notices &&
+            !timer.awaitingNext &&
+            (timer.paused ||
+                timer.deadlineMs > DateTime.now().millisecondsSinceEpoch) &&
+            args['key'] == '$_focusOwner/pomodoro/${timer.id}' &&
+            args['stage'] == timer.stage &&
+            args['cycle'] == timer.cycle &&
+            args['paused'] == timer.paused &&
+            (!timer.bound ||
+                (_focusSession.active &&
+                    timer.boundSessionId == _focusSession.sessionId &&
+                    _focusSession.paused == timer.paused));
+      }
+      final focus = _focusSession.advanceTo(DateTime.now());
+      return focus.active &&
+          args['key'] == '$_focusOwner/${focus.sessionId}' &&
+          args['paused'] == focus.paused &&
+          (args['stage'] == '' ||
+              (focus.bindPomodoro &&
+                  !focus.manualPomodoro &&
+                  args['stage'] == focus.stageName &&
+                  args['cycle'] == focus.currentCycleNo));
+    }
+
+    if (!matchesTimer()) return;
+    if (args['independent'] == true && !pomodoro.timer.bound) {
+      if (args['command'] == 'finish') {
+        await pomodoro.finish(stillCurrent: matchesTimer);
+      } else {
+        await pomodoro.togglePause();
+      }
+    } else if (args['command'] == 'finish') {
+      await _finishFocusSession(stillCurrent: matchesTimer);
+    } else {
+      await _toggleFocusPause(stillCurrent: matchesTimer);
+    }
+  }
+
+  Future<void> toggleFocusPause() => _toggleFocusPause();
+
+  Future<void> _toggleFocusPause({bool Function()? stillCurrent}) async {
     await pomodoro.checkpoint();
-    if (!_focusSession.active) {
+    if (!_focusSession.active || stillCurrent?.call() == false) {
       return;
     }
     final ownerScope = localOwnerScope;
@@ -4069,6 +4134,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _focusNoticeBridge.setTimerControlHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _languageController.removeListener(_refreshFocusNotices);
     _stopFocusTicker();

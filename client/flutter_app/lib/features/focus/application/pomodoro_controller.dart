@@ -211,13 +211,15 @@ class PomodoroController extends ChangeNotifier with WidgetsBindingObserver {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> finish({bool fromFocus = false}) async {
+  Future<void> finish(
+      {bool fromFocus = false, bool Function()? stillCurrent}) async {
     if (timer.bound && !fromFocus) {
       await onBoundFinish?.call();
       return;
     }
     if (!timer.active) return;
     await checkpoint();
+    if (stillCurrent?.call() == false) return;
     await _save(timer.copy(active: false, paused: false));
   }
 
@@ -321,6 +323,7 @@ class PomodoroController extends ChangeNotifier with WidgetsBindingObserver {
       'stage': snapshot.stage,
       'cycle': snapshot.cycle,
       'awaitingNext': snapshot.awaitingNext,
+      'boundToFocus': snapshot.bound,
       'stopAtMs':
           snapshot.bound && !snapshot.paused ? snapshot.boundUntilMs : 0,
       'isChinese': chinese()

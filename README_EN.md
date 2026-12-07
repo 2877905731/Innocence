@@ -27,7 +27,7 @@ Innocence is built with Flutter and Spring Boot and currently targets Windows de
 |---|---|---|
 | Windows x64 · v1.3.5 | [Installer](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-setup.exe) · [Portable ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-portable.zip) | Online desktop edition; installer has no Authenticode signature |
 | Android 7.0+ · v1.3.5 | [Online APK](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-android-online.apk) | Custom timers, credited manual pomodoro stages, multiple chats, and new wordmarks; original release signature |
-| HarmonyOS tablet online edition · v1.3.6 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.6-harmonyos.1) | Unsigned AOT; requires a matching device profile, signing, and DevEco/HDC |
+| HarmonyOS tablet online edition · v1.3.7 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.7-harmonyos.1) | Unsigned AOT; requires a matching device profile, signing, and DevEco/HDC |
 
 [Android v1.3.5 release notes](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.5/SHA256SUMS.txt) · [Windows v1.3.5](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [Changelog](CHANGELOG.md)
 
@@ -44,7 +44,7 @@ Sign in with a server account or choose local mode. Local data is uploaded only 
 - Core interaction foundations for authentication, profiles, settings, memos, statistics, notifications, friends, and teams.
 - Backend business data is isolated by the currently authenticated user.
 - Windows chat supports model discovery from an address and key, plus confirmed local actions. Live-provider and complete device checks remain pending.
-- HarmonyOS tablets support Live View countdowns and background completion alerts for focus sessions and standalone pomodoro stages. Sign the public HAP with a matching device profile and install it from a computer. [Release notes and device verification](https://github.com/2877905731/Innocence/releases/tag/v1.3.6-harmonyos.1)
+- On HarmonyOS tablets, expand a focus or pomodoro Live View to see the time remaining, pause, resume, or end the timer. Linked timers update together. Sign the public HAP on a computer before installation. [Release notes](https://github.com/2877905731/Innocence/releases/tag/v1.3.7-harmonyos.1)
 
 ## Repository Layout
 

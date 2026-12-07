@@ -22,6 +22,12 @@ class FocusNoticeBridge {
       : _platform = platform ?? AppConfig.deviceType;
 
   final String _platform;
+  static const _channel = MethodChannel('innocence/focus_notice');
+
+  void setTimerControlHandler(Future<void> Function(MethodCall)? handler) {
+    if (_platform == 'harmonyos') _channel.setMethodCallHandler(handler);
+  }
+
   Future<void> _pending = Future.value();
   String? _signature;
   String? _completedKey;
@@ -63,11 +69,10 @@ class FocusNoticeBridge {
           }
           _status = FocusNoticeStatus.available;
         } else if (_platform == 'android' || _platform == 'harmonyos') {
-          const channel = MethodChannel('innocence/focus_notice');
           if (requestPermission) {
-            await channel.invokeMethod<void>('requestPermission');
+            await _channel.invokeMethod<void>('requestPermission');
           }
-          final status = await channel.invokeMethod<String>('sync', {
+          final status = await _channel.invokeMethod<String>('sync', {
             'owner': owner ?? '',
             'key': key,
             'active': active,
@@ -113,6 +118,5 @@ class FocusNoticeBridge {
     return result.future;
   }
 
-  Future<void> openSettings() => const MethodChannel('innocence/focus_notice')
-      .invokeMethod<void>('openSettings');
+  Future<void> openSettings() => _channel.invokeMethod<void>('openSettings');
 }
