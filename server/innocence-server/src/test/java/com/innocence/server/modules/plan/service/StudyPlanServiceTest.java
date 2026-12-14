@@ -3,6 +3,8 @@ package com.innocence.server.modules.plan.service;
 import com.innocence.server.common.exception.BusinessException;
 import com.innocence.server.modules.notification.service.NotificationService;
 import com.innocence.server.modules.plan.domain.AnnualPlanSegment;
+import com.innocence.server.modules.plan.domain.WeeklyPlanTemplate;
+import com.innocence.server.modules.plan.domain.WeeklyPlanTemplateItem;
 import com.innocence.server.modules.plan.domain.AnnualPlanSubtask;
 import com.innocence.server.modules.plan.dto.request.ApplyDayTemplateBatchRequest;
 import com.innocence.server.modules.plan.dto.request.AnnualPlanSubtaskRequest;
@@ -35,7 +37,29 @@ class StudyPlanServiceTest {
     @BeforeEach
     void setUp() {
         mapper = mock(StudyPlanMapper.class);
-        service = new StudyPlanService(mapper, mock(NotificationService.class));
+        service = new StudyPlanService(mapper, mock(NotificationService.class), event -> {});
+    }
+
+    @Test
+    void templateBatchKeepsEmptyParentsAndItemOrder() {
+        WeeklyPlanTemplate first = new WeeklyPlanTemplate();
+        first.setId(9L);
+        WeeklyPlanTemplate second = new WeeklyPlanTemplate();
+        second.setId(4L);
+        WeeklyPlanTemplateItem item = new WeeklyPlanTemplateItem();
+        item.setTemplateId(4L);
+        item.setTitle("Read");
+        item.setPlannedMinutes(15);
+        when(mapper.findWeeklyTemplatesByUserId(7L)).thenReturn(List.of(first, second));
+        when(mapper.findTemplateItemsByUserId(7L)).thenReturn(List.of(item));
+
+        var result = service.getDayTemplates(7L);
+        assertEquals(9L, result.get(0).getId());
+        assertTrue(result.get(0).getItems().isEmpty());
+        assertEquals("Read", result.get(1).getItems().get(0).getTitle());
+        assertEquals(15, result.get(1).getTotalPlannedMinutes());
+        verify(mapper).findTemplateItemsByUserId(7L);
+        verify(mapper, never()).findWeeklyTemplateItemsByTemplateId(org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test
@@ -147,7 +171,7 @@ class StudyPlanServiceTest {
         storedSubtask.setDetail("Check the completed work");
         storedSubtask.setStatus(1);
         storedSubtask.setSortOrder(0);
-        when(mapper.findAnnualPlanSubtasksBySegmentId(3L, 7L))
+        when(mapper.findAnnualSubtasksByUserIdAndYear(7L, 2028))
                 .thenReturn(List.of(storedSubtask));
 
         AnnualPlanOverviewResponse response = service.saveAnnualSegment(7L, 3L, request);

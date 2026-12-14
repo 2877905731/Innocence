@@ -1,5 +1,8 @@
 package com.innocence.server.modules.focus.service;
 
+import com.innocence.server.common.sync.HomeChange;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.innocence.server.common.exception.BusinessException;
 import com.innocence.server.common.exception.ErrorCode;
 import com.innocence.server.modules.focus.domain.StudyTimerRecord;
@@ -23,13 +26,16 @@ public class FocusSessionService {
 
     private final FocusSessionMapper focusSessionMapper;
     private final NotificationService notificationService;
+    private final ApplicationEventPublisher events;
 
     public FocusSessionService(
             FocusSessionMapper focusSessionMapper,
-            NotificationService notificationService
+            NotificationService notificationService,
+            ApplicationEventPublisher events
     ) {
         this.focusSessionMapper = focusSessionMapper;
         this.notificationService = notificationService;
+        this.events = events;
     }
 
     /** Cumulative per-device/day/round record; never accepts an owner from the client. */
@@ -130,6 +136,7 @@ public class FocusSessionService {
         // even after that focus session has finished. The revision is a conservative day guard.
         focusSessionMapper.ensureDayRevision(userId, now.toLocalDate());
         focusSessionMapper.advanceDayRevision(userId, now.toLocalDate());
+        events.publishEvent(HomeChange.plan(userId));
         focusSessionMapper.invalidateAssistantUndo(userId);
         record.setUserId(userId);
         record.setTaskName(normalizeTaskName(request.getTaskName()));
@@ -148,13 +155,19 @@ public class FocusSessionService {
         record.setCreateTime(now);
         focusSessionMapper.insertStudyTimerRecord(record);
 
+        events.publishEvent(HomeChange.focus(userId));
         return buildCurrentResponse(record, now);
     }
 
     @Transactional
     public FocusSessionResponse pauseSession(Long userId) {
+        return pauseSession(userId, null);
+    }
+
+    @Transactional
+    public FocusSessionResponse pauseSession(Long userId, Long expectedId) {
         StudyTimerRecord record = focusSessionMapper.findCurrentSessionByUserId(userId);
-        if (record == null) {
+        if (record == null || (expectedId != null && !expectedId.equals(record.getId()))) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No active study session was found.");
         }
         if (isPaused(record)) {
@@ -171,6 +184,7 @@ public class FocusSessionService {
         }
         record.setStatus("paused");
         record.setPausedAt(now);
+        events.publishEvent(HomeChange.focus(userId));
         return buildCurrentResponse(record, now);
     }
 
@@ -200,6 +214,7 @@ public class FocusSessionService {
         record.setCompletedPomodoroCount(current.getCompletedPomodoroCount());
         record.setPomodoroCompletedBaseCount(current.getCompletedPomodoroCount());
         if (focusSessionMapper.configurePomodoro(record) != 1) throw new BusinessException(ErrorCode.BAD_REQUEST, "Focus session changed.");
+        events.publishEvent(HomeChange.focus(userId));
         return buildCurrentResponse(record, now);
     }
 
@@ -222,8 +237,13 @@ public class FocusSessionService {
 
     @Transactional
     public FocusSessionResponse resumeSession(Long userId) {
+        return resumeSession(userId, null);
+    }
+
+    @Transactional
+    public FocusSessionResponse resumeSession(Long userId, Long expectedId) {
         StudyTimerRecord record = focusSessionMapper.findCurrentSessionByUserId(userId);
-        if (record == null) {
+        if (record == null || (expectedId != null && !expectedId.equals(record.getId()))) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No paused study session was found.");
         }
         if (!isPaused(record) || record.getPausedAt() == null) {
@@ -243,6 +263,7 @@ public class FocusSessionService {
         record.setPausedAt(null);
         record.setPausedDurationSeconds(totalPauseSeconds);
         record.setPlannedEndTime(extendedEndTime);
+        events.publishEvent(HomeChange.focus(userId));
         return buildCurrentResponse(record, now);
     }
 
@@ -366,6 +387,7 @@ public class FocusSessionService {
 
     private void finalizeRecordAndNotify(StudyTimerRecord record, LocalDateTime finishTime) {
         finalizeRecord(record, finishTime);
+        events.publishEvent(HomeChange.focus(record.getUserId()));
         notificationService.createFocusCompletionNotifications(record.getUserId(), record);
     }
 

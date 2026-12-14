@@ -1,3 +1,4 @@
+import 'package:innocence_flutter/core/widgets/focus_clock_scope.dart';
 import 'package:innocence_flutter/features/focus/application/pomodoro_controller.dart';
 import 'dart:async';
 import 'dart:ui';
@@ -49,6 +50,7 @@ class AndroidHomeShell extends StatefulWidget {
     required this.notificationOverview,
     required this.isOfflineMode,
     required this.isBusy,
+    this.isSavingPlan = false,
     required this.bannerMessage,
     required this.onClearBanner,
     required this.onRefresh,
@@ -86,6 +88,7 @@ class AndroidHomeShell extends StatefulWidget {
   final NotificationOverview notificationOverview;
   final bool isOfflineMode;
   final bool isBusy;
+  final bool isSavingPlan;
   final String? bannerMessage;
   final VoidCallback onClearBanner;
   final Future<void> Function() onRefresh;
@@ -131,7 +134,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
     final midnight = DateTime(now.year, now.month, now.day + 1);
     _sloganRefreshTimer = Timer(midnight.difference(now), () {
       if (!mounted) return;
-      setState(() {});
+      setState(() => _welcome = null);
       _scheduleSloganRefresh();
     });
   }
@@ -139,6 +142,15 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
   @override
   void didUpdateWidget(covariant AndroidHomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.language != widget.language ||
+        oldWidget.isOfflineMode != widget.isOfflineMode ||
+        oldWidget.profile.displayName != widget.profile.displayName) {
+      _welcome = null;
+    }
+    if (oldWidget.language != widget.language ||
+        oldWidget.focusSession != widget.focusSession) {
+      _timer = null;
+    }
     if (oldWidget.isBusy &&
         !widget.isBusy &&
         !oldWidget.focusSession.active &&
@@ -150,7 +162,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      setState(() {});
+      setState(() => _welcome = null);
       _scheduleSloganRefresh();
     } else {
       _sloganRefreshTimer?.cancel();
@@ -384,9 +396,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         ],
       );
 
-  Widget _focusTimerOverview({required bool detailed}) {
-    final focus = widget.focusSession;
-    final timeLabel = focus.active ? focus.remainingLabel : '00:00';
+  Widget _focusTimerOverview(FocusSession session, {required bool detailed}) {
     final timeStyle = Theme.of(context).textTheme.headlineLarge?.copyWith(
       fontSize: detailed ? 48 : 40,
       fontWeight: FontWeight.w600,
@@ -394,12 +404,17 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final dialSize = detailed ? 144.0 : 104.0;
-    final hint = focus.active
-        ? (focus.taskName.isEmpty
-            ? _text('当前专注时段', 'Current focus session')
-            : focus.taskName)
-        : _text('设置结束时间后开始', 'Choose an end time to begin.');
     return LayoutBuilder(builder: (context, constraints) {
+      // The detail tabs already listen to the clock. On the home page keep
+      // that dependency here so a tick skips the card, heading and button.
+      final focus =
+          detailed ? session : FocusClockScope.watch(context, session);
+      final timeLabel = focus.active ? focus.remainingLabel : '00:00';
+      final hint = focus.active
+          ? (focus.taskName.isEmpty
+              ? _text('当前专注时段', 'Current focus session')
+              : focus.taskName)
+          : _text('设置结束时间后开始', 'Choose an end time to begin.');
       // Measure hours as well as minutes at the user's font scale. Reflow the
       // group first; only limit the digits if the full duration still cannot fit.
       final measure = TextPainter(
@@ -462,8 +477,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
     });
   }
 
-  Widget _focusCard({bool detailed = false}) {
-    final focus = widget.focusSession;
+  Widget _focusCard(FocusSession focus, {bool detailed = false}) {
     return _themedCard(
       key: ValueKey(
           detailed ? 'android-focus-session' : 'android-focus-summary'),
@@ -474,7 +488,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         children: [
           _cardHeading(_text('专注', 'Focus'), Icons.timer_outlined),
           const SizedBox(height: 14),
-          _focusTimerOverview(detailed: detailed),
+          _focusTimerOverview(focus, detailed: detailed),
           const SizedBox(height: 18),
           if (!detailed)
             FilledButton.icon(
@@ -530,7 +544,10 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
   }
 
   Widget _themedCard(Widget content,
-      {Key? key, EdgeInsets padding = EdgeInsets.zero, bool frosted = false}) {
+      {Key? key,
+      EdgeInsets padding = EdgeInsets.zero,
+      bool frosted = false,
+      bool tile = false}) {
     if (_visualTheme == AppVisualTheme.glass ||
         _visualTheme == AppVisualTheme.minimalism) {
       return Padding(
@@ -539,7 +556,10 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         child: GlassPanel(
           frosted: frosted,
           padding: padding,
-          child: Material(type: MaterialType.transparency, child: content),
+          // List tiles need a local ink surface. Buttons provide their own.
+          child: tile
+              ? Material(type: MaterialType.transparency, child: content)
+              : content,
         ),
       );
     }
@@ -549,7 +569,46 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
     );
   }
 
+  Widget? _welcome;
+  Widget? _timer;
+  Record? _cardInputs;
+  List<Widget> _cards = const [];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _welcome = null;
+    _timer = null;
+    _cardInputs = null;
+  }
+
+  Widget _summaryTimer() => _timer ??= _focusCard(widget.focusSession);
+
   List<Widget> _homeContent() {
+    // Team, chat, archive and week reads do not change this list. Reuse its
+    // children so a background response does not rebuild all the cards.
+    final now = DateTime.now();
+    final inputs = (
+      widget.language,
+      widget.isOfflineMode,
+      widget.profile.displayName,
+      now.year,
+      now.month,
+      now.day,
+      widget.onOpenAssistant != null,
+      widget.todayPlan,
+      widget.focusSession,
+      widget.checkInStatus,
+      widget.isBusy,
+      widget.isSavingPlan,
+      widget.notificationOverview.unreadCount
+    );
+    if (_cardInputs == inputs) return _cards;
+    _cardInputs = inputs;
+    return _cards = _buildCards();
+  }
+
+  List<Widget> _buildCards() {
     final plan = widget.todayPlan;
     final checkIn = widget.checkInStatus;
     final slogan = ThemeDailySlogans.resolve(
@@ -558,7 +617,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
     );
     return [
       if (_visualTheme == AppVisualTheme.minimalism)
-        _minimalWelcome()
+        (_welcome ??= _minimalWelcome())
       else
         ThemeCoverHero(
           theme: _visualTheme,
@@ -576,7 +635,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
-                onPressed: widget.onOpenAssistant,
+                onPressed: () => widget.onOpenAssistant?.call(),
                 icon: const Icon(Icons.auto_awesome_outlined),
                 label:
                     Text(_text('让助手规划一天', 'Plan a day with the assistant')))),
@@ -611,7 +670,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         actionLabel: _text('查看计划', 'View plans'),
         onAction: () => _select(AndroidHomeDestination.plans),
       ),
-      _focusCard(),
+      _summaryTimer(),
       _sectionCard(
         title: _text('签到', 'Check-in'),
         frosted: true,
@@ -626,9 +685,10 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         actionLabel: checkIn.canCheckInToday && !checkIn.checkedInToday
             ? _text('签到', 'Check in')
             : null,
-        onAction: checkIn.canCheckInToday && !widget.isBusy
-            ? () => widget.onSubmitCheckIn()
-            : null,
+        onAction:
+            checkIn.canCheckInToday && !widget.isBusy && !widget.isSavingPlan
+                ? () => widget.onSubmitCheckIn()
+                : null,
       ),
       if (!widget.isOfflineMode)
         _sectionCard(
@@ -664,15 +724,18 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
       Text(_text('今日计划', 'Today’s plan'),
           style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 8),
-      Text(plan.planDate, style: Theme.of(context).textTheme.bodyMedium),
+      Text(widget.isSavingPlan ? _text('待同步', 'Sync pending') : plan.planDate,
+          style: Theme.of(context).textTheme.bodyMedium),
       PlanOrderButton(
           order: PlanOrder.today(plan),
           isChinese: _zh,
-          isBusy: widget.isBusy,
+          isBusy: widget.isBusy || widget.isSavingPlan,
           onSave: widget.planActions.reorderPlans),
       const SizedBox(height: 20),
       FilledButton.icon(
-        onPressed: widget.isBusy ? null : widget.onOpenPlanEditor,
+        onPressed: widget.isBusy || widget.isSavingPlan
+            ? null
+            : widget.onOpenPlanEditor,
         icon: const Icon(Icons.edit_calendar_outlined),
         label: Text(_text('编辑今日计划', 'Edit today’s plan')),
       ),
@@ -698,6 +761,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
                   ? entry.value.scheduleLabel
                   : _text('弹性任务', 'Flexible task')),
             ),
+            tile: true,
           ),
     ];
   }
@@ -708,13 +772,16 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
       Text(_text('专注时段', 'Focus session'),
           style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 16),
-      FocusSessionTabs(
-          pomodoroController: widget.pomodoroController,
-          session: widget.focusSession,
-          isChinese: _zh,
-          isBusy: widget.isBusy,
-          onConfigure: widget.onConfigureFocusPomodoro,
-          timer: _focusCard(detailed: true)),
+      Builder(builder: (context) {
+        final focus = FocusClockScope.watch(context, widget.focusSession);
+        return FocusSessionTabs(
+            pomodoroController: widget.pomodoroController,
+            session: focus,
+            isChinese: _zh,
+            isBusy: widget.isBusy,
+            onConfigure: widget.onConfigureFocusPomodoro,
+            timer: _focusCard(focus, detailed: true));
+      }),
       _sectionCard(
         title: _text('今日签到', 'Today’s check-in'),
         body: checkIn.checkedInToday
@@ -725,7 +792,9 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
         icon: Icons.verified_outlined,
         extra: checkIn.canCheckInToday && !checkIn.checkedInToday
             ? FilledButton.tonal(
-                onPressed: widget.isBusy ? null : widget.onSubmitCheckIn,
+                onPressed: widget.isBusy || widget.isSavingPlan
+                    ? null
+                    : widget.onSubmitCheckIn,
                 child: Text(_text('提交签到', 'Submit check-in')),
               )
             : null,
@@ -813,6 +882,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
               subtitle: Text(item.content, maxLines: 2),
               onTap: widget.onOpenNotifications,
             ),
+            tile: true,
           ),
     ];
   }
@@ -858,46 +928,43 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
                 ),
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                  child: _buildDrawer(),
+                  child: Builder(builder: (_) => _buildDrawer()),
                 ),
               )
-            : _buildDrawer(),
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          backgroundColor: themed ? Colors.transparent : null,
-          surfaceTintColor: Colors.transparent,
-          leading: IconButton(
+            : Builder(builder: (_) => _buildDrawer()),
+        appBar: _HomeToolbar(
+          transparent: themed,
+          leading: _ToolbarButton(
             key: const ValueKey('android-more-navigation'),
             tooltip: _text('打开功能侧边栏', 'Open navigation drawer'),
             icon: const Icon(Icons.more_horiz_rounded),
             onPressed: () => _scaffoldKey.currentState?.openDrawer(),
           ),
-          title: Text(_destinationLabel(_destination)),
-          actions: [
-            IconButton(
-              tooltip: _text('刷新', 'Refresh'),
-              icon: widget.isBusy
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh_rounded),
-              onPressed: widget.isBusy
-                  ? null
-                  : () async {
-                      final month = widget.monthPlanOverview.month;
-                      final year = widget.annualPlanOverview.year;
-                      await widget.onRefresh();
-                      if (!mounted ||
-                          _destination != AndroidHomeDestination.plans) {
-                        return;
-                      }
-                      await widget.planActions.loadMonth(month);
-                      if (!mounted) return;
-                      await widget.planActions.loadYear(year);
-                    },
-            ),
-          ],
+          title: _destinationLabel(_destination),
+          action: _ToolbarButton(
+            tooltip: _text('刷新', 'Refresh'),
+            icon: widget.isBusy
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+            onPressed: widget.isBusy
+                ? null
+                : () async {
+                    final month = widget.monthPlanOverview.month;
+                    final year = widget.annualPlanOverview.year;
+                    await widget.onRefresh();
+                    if (!mounted ||
+                        !widget.isOfflineMode ||
+                        _destination != AndroidHomeDestination.plans) {
+                      return;
+                    }
+                    await widget.planActions.loadMonth(month);
+                    if (!mounted) return;
+                    await widget.planActions.loadYear(year);
+                  },
+          ),
         ),
         body: SafeArea(
           child: Center(
@@ -914,7 +981,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
                       archives: widget.planArchives,
                       todayPlan: widget.todayPlan,
                       actions: widget.planActions,
-                      isBusy: widget.isBusy,
+                      isBusy: widget.isBusy || widget.isSavingPlan,
                       isOffline: widget.isOfflineMode,
                       dayContent: _plansContent,
                       bannerMessage: widget.bannerMessage,
@@ -922,6 +989,10 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
                     )
                   : ListView(
                       key: ValueKey('android-${_destination.name}-content'),
+                      // The home cards are stateless and should stay laid out
+                      // during a short scroll, including the timer dial.
+                      addAutomaticKeepAlives:
+                          _destination != AndroidHomeDestination.home,
                       padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
                       children: [
                         if (widget.bannerMessage != null) ...[
@@ -934,6 +1005,7 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
                                 onPressed: widget.onClearBanner,
                               ),
                             ),
+                            tile: true,
                           ),
                           const SizedBox(height: 12),
                         ],
@@ -950,5 +1022,94 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
       AppVisualTheme.minimalism => MinimalWhiteBackdrop(child: shell),
       _ => shell,
     };
+  }
+}
+
+// Keep a full Material touch target and keyboard activation without building a
+// separate button style and animation tree per toolbar action.
+class _ToolbarButton extends StatelessWidget {
+  const _ToolbarButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final Widget icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        enabled: onPressed != null,
+        child: Tooltip(
+          message: tooltip,
+          child: InkResponse(
+            canRequestFocus: onPressed != null,
+            onTap: onPressed,
+            radius: 20,
+            child: SizedBox.square(
+              dimension: kMinInteractiveDimension,
+              child: Center(child: icon),
+            ),
+          ),
+        ),
+      );
+}
+
+/// Both transparent Android themes use a fixed toolbar without scroll elevation.
+class _HomeToolbar extends StatelessWidget implements PreferredSizeWidget {
+  const _HomeToolbar({
+    required this.transparent,
+    required this.leading,
+    required this.title,
+    required this.action,
+  });
+
+  final bool transparent;
+  final Widget leading;
+  final String title;
+  final Widget action;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!transparent) {
+      return AppBar(leading: leading, title: Text(title), actions: [action]);
+    }
+    final theme = Theme.of(context);
+    final color =
+        theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface;
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
+        bottom: false,
+        child: IconTheme.merge(
+          data: IconThemeData(color: color, size: 24),
+          child: NavigationToolbar(
+            centerMiddle: false,
+            leading:
+                SizedBox(width: kToolbarHeight, child: Center(child: leading)),
+            middle: Semantics(
+              header: true,
+              namesRoute: true,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.34, // Match the Material small app bar.
+                child: Text(title,
+                    style: theme.textTheme.titleLarge?.copyWith(color: color),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+              ),
+            ),
+            trailing: Padding(
+                padding: const EdgeInsetsDirectional.only(end: 4),
+                child: action),
+          ),
+        ),
+      ),
+    );
   }
 }

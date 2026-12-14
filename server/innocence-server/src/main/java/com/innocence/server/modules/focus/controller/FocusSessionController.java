@@ -54,14 +54,18 @@ public class FocusSessionController {
     }
 
     @PostMapping("/pause")
-    public ApiResponse<FocusSessionResponse> pauseSession() {
-        return ApiResponse.success(focusSessionService.pauseSession(currentUserId()));
+    public ApiResponse<FocusSessionResponse> pauseSession(
+            @Valid @RequestBody(required = false) TimerTarget target) {
+        return ApiResponse.success(focusSessionService.pauseSession(currentUserId(), target == null ? null : target.sessionId()));
     }
 
     @PostMapping("/resume")
-    public ApiResponse<FocusSessionResponse> resumeSession() {
-        return ApiResponse.success(focusSessionService.resumeSession(currentUserId()));
+    public ApiResponse<FocusSessionResponse> resumeSession(
+            @Valid @RequestBody(required = false) TimerTarget target) {
+        return ApiResponse.success(focusSessionService.resumeSession(currentUserId(), target == null ? null : target.sessionId()));
     }
+
+    public record TimerTarget(@jakarta.validation.constraints.Positive Long sessionId) {}
 
     private Long currentUserId() {
         Long userId = RequestUserContext.getUserId();

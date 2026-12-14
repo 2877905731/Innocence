@@ -2,10 +2,8 @@ package com.innocence.server.modules.stats.service;
 
 import com.innocence.server.common.exception.BusinessException;
 import com.innocence.server.common.exception.ErrorCode;
-import com.innocence.server.modules.stats.domain.StatsCheckInDayValue;
 import com.innocence.server.modules.stats.domain.StatsDayValue;
 import com.innocence.server.modules.stats.domain.StatsFailureDayValue;
-import com.innocence.server.modules.stats.domain.StatsPlanDayValue;
 import com.innocence.server.modules.stats.dto.response.StatsFailureRecordResponse;
 import com.innocence.server.modules.stats.dto.response.StatsOverviewResponse;
 import com.innocence.server.modules.stats.dto.response.StatsTrendPointResponse;
@@ -25,10 +23,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
+import java.util.TreeSet;
 
 @Service
 public class StatsService {
 
+    private static final int ALL_TIME = 0;
     private static final DateTimeFormatter DATE_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -42,26 +42,25 @@ public class StatsService {
 
     @Transactional(readOnly = true)
     public StatsOverviewResponse getOverview(Long userId, Integer rangeDays) {
-        int normalizedRangeDays = normalizeRangeDays(rangeDays);
-        LocalDate endDate = LocalDate.now();
-        LocalDate startDate = endDate.minusDays(normalizedRangeDays - 1L);
+        return loadOverview(userId, normalizeRangeDays(rangeDays), true);
+    }
 
-        Map<LocalDate, Integer> studyDurationByDate = toDayValueMap(
-                statsMapper.findDailyStudyDuration(userId, startDate, endDate)
-        );
-        Map<LocalDate, Integer> pomodoroCompletedByDate = toDayValueMap(
-                statsMapper.findDailyPomodoroCompleted(userId, startDate, endDate)
-        );
-        Map<LocalDate, StatsPlanDayValue> planCompletionByDate = toPlanDayMap(
-                statsMapper.findDailyPlanCompletion(userId, startDate, endDate)
-        );
-        Map<LocalDate, StatsCheckInDayValue> checkInStatsByDate = toCheckInDayMap(
-                statsMapper.findDailyCheckInStats(userId, startDate, endDate)
-        );
-        List<StatsFailureRecordResponse> failureRecords = toFailureRecords(
-                statsMapper.findFailureRecords(userId, startDate, endDate)
-        );
-        List<TeammateStatsResponse> teammates = teamService.getTeammateStats(userId);
+    private StatsOverviewResponse loadOverview(Long userId, int normalizedRangeDays, boolean includeDetails) {
+        LocalDate endDate = LocalDate.now();
+        boolean allTime = normalizedRangeDays == ALL_TIME;
+        LocalDate startDate = allTime ? null : endDate.minusDays(normalizedRangeDays - 1L);
+
+        Map<LocalDate, StatsDayValue> daily = new HashMap<>();
+        for (StatsDayValue row : statsMapper.findDailyStats(userId, startDate, endDate)) {
+            daily.put(row.getStatsDate(), row);
+        }
+        List<StatsFailureDayValue> failures = includeDetails
+                ? statsMapper.findFailureRecords(userId, startDate, endDate) : List.of();
+        Map<LocalDate, Integer> failedByDate = new HashMap<>();
+        for (StatsFailureDayValue failure : failures) {
+            failedByDate.merge(failure.getStatsDate(), defaultNumber(failure.getAttemptCount()), Integer::sum);
+        }
+        List<TeammateStatsResponse> teammates = includeDetails ? teamService.getTeammateStats(userId) : List.of();
 
         List<StatsTrendPointResponse> trend = new ArrayList<>();
         int totalStudyDurationMinutes = 0;
@@ -72,25 +71,35 @@ public class StatsService {
         int totalPlanTotalCount = 0;
         int activePlanDays = 0;
 
-        for (int offset = 0; offset < normalizedRangeDays; offset++) {
-            LocalDate currentDate = startDate.plusDays(offset);
-            int studyDurationMinutes = defaultNumber(studyDurationByDate.get(currentDate));
-            int pomodoroCompletedCount = defaultNumber(pomodoroCompletedByDate.get(currentDate));
-
-            StatsPlanDayValue planDayValue = planCompletionByDate.get(currentDate);
-            int planCompletedCount = planDayValue == null ? 0 : defaultNumber(planDayValue.getCompletedCount());
-            int planTotalCount = planDayValue == null ? 0 : defaultNumber(planDayValue.getTotalCount());
+        // Do not fill years of empty dates between sparse historical records.
+        Iterable<LocalDate> dates;
+        if (allTime) {
+            var recorded = new TreeSet<>(daily.keySet());
+            if (includeDetails) {
+                recorded.addAll(failedByDate.keySet());
+            } else {
+                recorded.addAll(statsMapper.findFailureDates(userId, endDate));
+            }
+            dates = recorded;
+        } else {
+            dates = startDate.datesUntil(endDate.plusDays(1))::iterator;
+        }
+        for (LocalDate currentDate : dates) {
+            StatsDayValue day = daily.get(currentDate);
+            int studyDurationMinutes = day == null ? 0 : defaultNumber(day.getDurationMinutes());
+            int pomodoroCompletedCount = day == null ? 0 : defaultNumber(day.getCompletedPomodoros());
+            int planCompletedCount = day == null ? 0 : defaultNumber(day.getCompletedCount());
+            int planTotalCount = day == null ? 0 : defaultNumber(day.getTotalCount());
             boolean hasPlan = planTotalCount > 0;
             int planCompletionRate = hasPlan ? percentage(planCompletedCount, planTotalCount) : 0;
 
-            StatsCheckInDayValue checkInDayValue = checkInStatsByDate.get(currentDate);
-            int checkInSuccessCount = checkInDayValue == null ? 0 : defaultNumber(checkInDayValue.getSuccessCount());
-            int failedCheckInAttempts = checkInDayValue == null ? 0 : defaultNumber(checkInDayValue.getFailedAttempts());
+            int checkInSuccessCount = day == null ? 0 : defaultNumber(day.getSuccessCount());
+            int failedCheckInAttempts = failedByDate.getOrDefault(currentDate, 0);
             int checkInSuccessRate = hasPlan ? (checkInSuccessCount > 0 ? 100 : 0) : 0;
 
             StatsTrendPointResponse point = new StatsTrendPointResponse();
             point.setDate(currentDate.toString());
-            point.setLabel(currentDate.getMonthValue() + "/" + currentDate.getDayOfMonth());
+            point.setLabel(allTime ? currentDate.toString() : currentDate.getMonthValue() + "/" + currentDate.getDayOfMonth());
             point.setHasPlan(hasPlan);
             point.setStudyDurationMinutes(studyDurationMinutes);
             point.setPomodoroCompletedCount(pomodoroCompletedCount);
@@ -125,7 +134,7 @@ public class StatsService {
                 percentage(totalCheckInDays, Math.max(activePlanDays, totalCheckInDays))
         );
         response.setTrend(trend);
-        response.setFailures(failureRecords);
+        response.setFailures(includeDetails ? toFailureRecords(failures) : List.of());
         response.setTeammates(teammates);
         return response;
     }
@@ -133,7 +142,7 @@ public class StatsService {
     @Transactional(readOnly = true)
     public StatsTrendResponse getTrend(Long userId, String rangeType) {
         int rangeDays = normalizeRangeType(rangeType);
-        StatsOverviewResponse overview = getOverview(userId, rangeDays);
+        StatsOverviewResponse overview = loadOverview(userId, rangeDays, false);
 
         List<String> xAxis = new ArrayList<>();
         List<Integer> studyDuration = new ArrayList<>();
@@ -163,10 +172,10 @@ public class StatsService {
         if (rangeDays == null) {
             return 7;
         }
-        if (rangeDays == 7 || rangeDays == 30) {
+        if (rangeDays == ALL_TIME || rangeDays == 7 || rangeDays == 30) {
             return rangeDays;
         }
-        throw new BusinessException(ErrorCode.BAD_REQUEST, "Stats range supports only 7 or 30 days.");
+        throw new BusinessException(ErrorCode.BAD_REQUEST, "Stats days must be 0 (all time), 7 or 30.");
     }
 
     private int normalizeRangeType(String rangeType) {
@@ -176,41 +185,9 @@ public class StatsService {
         return switch (rangeType.trim().toLowerCase(Locale.ROOT)) {
             case "7d" -> 7;
             case "30d" -> 30;
-            default -> throw new BusinessException(ErrorCode.BAD_REQUEST, "Stats rangeType supports only 7d or 30d.");
+            case "all" -> ALL_TIME;
+            default -> throw new BusinessException(ErrorCode.BAD_REQUEST, "Stats rangeType must be 7d, 30d or all.");
         };
-    }
-
-    private Map<LocalDate, Integer> toDayValueMap(List<StatsDayValue> rows) {
-        Map<LocalDate, Integer> result = new HashMap<>();
-        for (StatsDayValue row : rows) {
-            if (row.getStatsDate() == null) {
-                continue;
-            }
-            result.put(row.getStatsDate(), defaultNumber(row.getValue()));
-        }
-        return result;
-    }
-
-    private Map<LocalDate, StatsPlanDayValue> toPlanDayMap(List<StatsPlanDayValue> rows) {
-        Map<LocalDate, StatsPlanDayValue> result = new HashMap<>();
-        for (StatsPlanDayValue row : rows) {
-            if (row.getStatsDate() == null) {
-                continue;
-            }
-            result.put(row.getStatsDate(), row);
-        }
-        return result;
-    }
-
-    private Map<LocalDate, StatsCheckInDayValue> toCheckInDayMap(List<StatsCheckInDayValue> rows) {
-        Map<LocalDate, StatsCheckInDayValue> result = new HashMap<>();
-        for (StatsCheckInDayValue row : rows) {
-            if (row.getStatsDate() == null) {
-                continue;
-            }
-            result.put(row.getStatsDate(), row);
-        }
-        return result;
     }
 
     private List<StatsFailureRecordResponse> toFailureRecords(List<StatsFailureDayValue> rows) {

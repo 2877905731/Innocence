@@ -107,13 +107,16 @@ class _ThemeAwarePanelState extends State<_ThemeAwarePanel> {
   Widget build(BuildContext context) {
     final tokens = AppVisualTokens.of(widget.visualTheme);
     final glass = widget.visualTheme == AppVisualTheme.glass;
+    final panelShadow = glass && AppConfig.capabilities.isAndroidPhone
+        ? GlassLightSceneScope.maybeOf(context)?.panelShadow
+        : null;
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final radius = switch (widget.visualTheme) {
       AppVisualTheme.minimalism => 0.0,
       AppVisualTheme.wabiSabi => 0.0,
       AppVisualTheme.midCentury => 18.0,
-      AppVisualTheme.glass => 15.0,
+      AppVisualTheme.glass => GlassPanelShadow.radius,
     };
     if (widget.visualTheme == AppVisualTheme.minimalism) {
       return MouseRegion(
@@ -155,12 +158,8 @@ class _ThemeAwarePanelState extends State<_ThemeAwarePanel> {
           border: Border.all(
             color: const Color(0x35FFFFFF),
           ),
-          boxShadow: const [
-            BoxShadow(
-                color: Color(0x16000000),
-                blurRadius: 30,
-                offset: Offset(0, 10)),
-          ],
+          boxShadow:
+              panelShadow == null ? const [GlassPanelShadow.shadow] : null,
         ),
     };
 
@@ -191,8 +190,13 @@ class _ThemeAwarePanelState extends State<_ThemeAwarePanel> {
           (glass || softSpectrum) && _hovered && !reduceMotion ? -4 : 0,
           0,
         ),
-        decoration: decoration,
-        child: content,
+        decoration: panelShadow == null ? decoration : null,
+        child: panelShadow == null
+            ? content
+            : CustomPaint(
+                painter: panelShadow,
+                child: Container(decoration: decoration, child: content),
+              ),
       ),
     );
   }

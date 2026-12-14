@@ -14,6 +14,7 @@ class TodayPlanPanel extends StatelessWidget {
     required this.weekPlanOverview,
     required this.weeklyTemplates,
     required this.isBusy,
+    this.toggleBusy,
     required this.onEdit,
     required this.onOpenPlanDate,
     required this.onPreviousWeek,
@@ -37,6 +38,7 @@ class TodayPlanPanel extends StatelessWidget {
   final WeekPlanOverview weekPlanOverview;
   final List<WeeklyPlanTemplate> weeklyTemplates;
   final bool isBusy;
+  final bool? toggleBusy;
   final Future<void> Function() onEdit;
   final Future<void> Function(String planDate) onOpenPlanDate;
   final Future<void> Function() onPreviousWeek;
@@ -776,7 +778,7 @@ class TodayPlanPanel extends StatelessWidget {
               ),
               child: _PlanChecklistRow(
                 item: item,
-                isBusy: isBusy,
+                isBusy: toggleBusy ?? isBusy,
                 lightStyle: lightStyle,
                 onChanged: (value) async {
                   await onToggleItem(index, value);

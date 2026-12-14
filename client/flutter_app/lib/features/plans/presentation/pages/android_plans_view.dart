@@ -85,7 +85,8 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
   bool _multiSelect = false;
   bool _working = false;
   late String _selectedDate;
-  int? _filterMonth;
+  final _monthSelection = ValueNotifier<int?>(null);
+  int? get _filterMonth => _monthSelection.value;
   String? _error;
 
   bool get _busy => widget.isBusy || _working;
@@ -115,13 +116,16 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
       _selectedDate = _initialDate();
       _selectedDates.clear();
     }
-    if (oldWidget.annual.year != widget.annual.year) _filterMonth = null;
+    if (oldWidget.annual.year != widget.annual.year) {
+      _monthSelection.value = null;
+    }
   }
 
   @override
   void dispose() {
     _scroll.dispose();
     _monthOffset.dispose();
+    _monthSelection.dispose();
     super.dispose();
   }
 
@@ -277,8 +281,7 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
         }
       });
 
-  Widget _panel(Widget child, {Key? key}) => Padding(
-        key: key,
+  Widget _panel(Widget child) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: GlassPanel(
             padding: const EdgeInsets.all(16),
@@ -529,6 +532,71 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
           ])),
       ];
 
+  Widget _progressButtons(AnnualPlanSegment segment) {
+    final colors = Theme.of(context).colorScheme;
+    // Keep both signs readable when a bright beam moves behind the glass.
+    final dark = colors.brightness == Brightness.dark;
+    final shade = dark ? colors.onPrimary.withValues(alpha: .68) : null;
+    final increaseStyle = OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        foregroundColor: dark ? colors.onPrimary : colors.onSurface,
+        backgroundColor: colors.onSurface.withValues(alpha: dark ? .80 : .09),
+        disabledBackgroundColor:
+            shade ?? colors.onSurface.withValues(alpha: .04),
+        side: BorderSide.none);
+    final decreaseStyle = OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        foregroundColor: colors.onSurface,
+        backgroundColor: shade,
+        disabledBackgroundColor: shade,
+        padding: const EdgeInsets.symmetric(horizontal: 4));
+
+    Widget button(int delta) {
+      final increase = delta > 0;
+      final step = delta.abs();
+      final direction = increase ? 'plus' : 'minus';
+      final enabled = !_busy &&
+          (increase ? !segment.isCompleted : segment.progressPercent > 0);
+      return Expanded(
+        child: OutlinedButton(
+          key: ValueKey('android-progress-$direction-${segment.id}-$step'),
+          style: increase ? increaseStyle : decreaseStyle,
+          onPressed: enabled
+              ? () => _saveSegment(segment.adjustProgress(delta))
+              : null,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('${increase ? '+' : '−'}$step%',
+                semanticsLabel: _t('${increase ? '增加' : '减少'}进度 $step%',
+                    '${increase ? 'Increase' : 'Decrease'} progress by $step%')),
+          ),
+        ),
+      );
+    }
+
+    // Keep matching increments in the same column. At large font sizes
+    // pair them by row so the signs and digits still have room.
+    return LayoutBuilder(builder: (context, constraints) {
+      final labelSize = MediaQuery.textScalerOf(context).scale(14);
+      final paired = (constraints.maxWidth - 16) / 3 < 3 * labelSize + 8;
+      final rows = paired
+          ? const [
+              [-1, 1],
+              [-5, 5],
+              [-10, 10]
+            ]
+          : const [
+              [1, 5, 10],
+              [-1, -5, -10]
+            ];
+      return Column(spacing: 8, children: [
+        for (final row in rows)
+          Row(spacing: 8, children: [for (final delta in row) button(delta)]),
+      ]);
+    });
+  }
+
   Widget _annualCard(AnnualPlanSegment segment) {
     final color = annualTaskColors
         .firstWhere((option) => option.key == segment.colorKey,
@@ -537,108 +605,224 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
     final theme = Theme.of(context);
     return _panel(
         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(segment.title, style: theme.textTheme.titleLarge),
-          PlanOrderButton(
-              order: PlanOrder.subtasks(segment),
-              isChinese: _zh,
-              isBusy: _busy,
-              onSave: widget.actions.reorderPlans),
-          const SizedBox(height: 8),
-          Text(_t(
-              '${segment.startMonth}–${segment.endMonth} 月 · ${segment.progressPercent}%${segment.isCompleted ? ' · 已完成' : ''}',
-              'Months ${segment.startMonth}–${segment.endMonth} · ${segment.progressPercent}%${segment.isCompleted ? ' · Completed' : ''}')),
-          const SizedBox(height: 12),
-          _LinkedMonths(
-              offset: _monthOffset,
-              builder: (width) => Semantics(
-                    label: _t(
-                        '${segment.title}，${segment.startMonth}至${segment.endMonth}月，进度${segment.progressPercent}%',
-                        '${segment.title}, months ${segment.startMonth} to ${segment.endMonth}, ${segment.progressPercent}%'),
-                    child: AnnualChargeSpan(
-                        key: ValueKey('android-charge-${segment.id}'),
-                        color: color,
-                        trackColor: theme.colorScheme.outlineVariant,
-                        surfaceColor: theme.colorScheme.surface,
-                        glass: theme
-                                .extension<AppVisualThemeMarker>()
-                                ?.visualTheme ==
+      Text(segment.title, style: theme.textTheme.titleLarge),
+      if (segment.note.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Text(segment.note),
+      ],
+      const SizedBox(height: 14),
+      SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            Text(_t('${segment.startMonth}–${segment.endMonth} 月',
+                'Months ${segment.startMonth}–${segment.endMonth}')),
+            Text(
+                segment.isCompleted
+                    ? _t('已完成 · 100%', 'Completed · 100%')
+                    : '${segment.progressPercent}%',
+                style: theme.textTheme.titleMedium),
+          ],
+        ),
+      ),
+      const SizedBox(height: 8),
+      _LinkedMonths(
+          offset: _monthOffset,
+          builder: (width) => Semantics(
+                label: _t(
+                    '${segment.title}，${segment.startMonth}至${segment.endMonth}月，进度${segment.progressPercent}%',
+                    '${segment.title}, months ${segment.startMonth} to ${segment.endMonth}, ${segment.progressPercent}%'),
+                child: AnnualChargeSpan(
+                    key: ValueKey('android-charge-${segment.id}'),
+                    color: color,
+                    trackColor: theme.colorScheme.outlineVariant,
+                    surfaceColor: theme.colorScheme.surface,
+                    glass:
+                        theme.extension<AppVisualThemeMarker>()?.visualTheme ==
                             AppVisualTheme.glass,
-                        startMonth: segment.startMonth,
-                        endMonth: segment.endMonth,
-                        progressPercent: segment.progressPercent),
-                  )),
-          const SizedBox(height: 12),
-          if (segment.note.isNotEmpty) Text(segment.note),
-          Wrap(spacing: 8, children: [
-            for (final step in [10, 5, 1])
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                OutlinedButton(
-                    key: ValueKey('android-progress-minus-${segment.id}-$step'),
-                    onPressed: _busy || segment.progressPercent == 0
-                        ? null
-                        : () => _saveSegment(segment.adjustProgress(-step)),
-                    child: Text('−$step%')),
-                const SizedBox(width: 4),
-                OutlinedButton(
-                    key: ValueKey('android-progress-plus-${segment.id}-$step'),
+                    startMonth: segment.startMonth,
+                    endMonth: segment.endMonth,
+                    progressPercent: segment.progressPercent),
+              )),
+      const SizedBox(height: 16),
+      _progressButtons(segment),
+      const SizedBox(height: 16),
+      SizedBox(
+          width: double.infinity,
+          child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilledButton(
+                    key: ValueKey('android-complete-${segment.id}'),
                     onPressed: _busy || segment.isCompleted
                         ? null
-                        : () => _saveSegment(segment.adjustProgress(step)),
-                    child: Text('+$step%')),
-              ]),
-          ]),
-          Wrap(spacing: 8, children: [
-            FilledButton(
-                key: ValueKey('android-complete-${segment.id}'),
-                onPressed: _busy || segment.isCompleted
-                    ? null
-                    : () =>
-                        _saveSegment(segment.copyWith(progressPercent: 100)),
-                child: Text(_t('完成任务', 'Complete task'))),
-            TextButton(
-                key: ValueKey('android-edit-annual-${segment.id}'),
-                onPressed: _busy ? null : () => _editAnnual(segment),
-                child: Text(_t('编辑', 'Edit'))),
-            TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => _perform(() async {
-                          if (await _confirm(
-                                  _t('删除年度任务？', 'Delete annual task?'),
-                                  segment.title) &&
-                              mounted) {
-                            await widget.actions.deleteAnnual(segment);
-                          }
-                        }),
-                child: Text(_t('删除', 'Delete'))),
-          ]),
-          Text(_t(
-              '子任务 ${segment.completedSubtaskCount}/${segment.subtasks.length} · 独立于任务进度',
-              'Subtasks ${segment.completedSubtaskCount}/${segment.subtasks.length} · independent of task progress')),
-          for (final entry in segment.subtasks.indexed)
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              key: ValueKey('android-subtask-${segment.id}-${entry.$1}'),
-              value: entry.$2.completed,
-              title: Text(entry.$2.title),
-              subtitle: entry.$2.detail.isEmpty ? null : Text(entry.$2.detail),
-              onChanged: _busy
-                  ? null
-                  : (value) => _saveSegment(segment.copyWith(subtasks: [
-                        for (final item in segment.subtasks.indexed)
-                          item.$1 == entry.$1
-                              ? item.$2.copyWith(completed: value ?? false)
-                              : item.$2,
-                      ])),
-            ),
-          TextButton.icon(
-              onPressed: _busy ? null : () => _editAnnual(segment),
-              icon: const Icon(Icons.checklist),
-              label: Text(_t('添加／编辑子任务', 'Add / edit subtasks'))),
-        ]),
-        key: ValueKey('android-annual-card-${segment.id}'));
+                        : () => _saveSegment(
+                            segment.copyWith(progressPercent: 100)),
+                    child: Text(_t('完成任务', 'Complete task'))),
+                Wrap(spacing: 8, children: [
+                  TextButton(
+                      key: ValueKey('android-edit-annual-${segment.id}'),
+                      onPressed: _busy ? null : () => _editAnnual(segment),
+                      child: Text(_t('编辑', 'Edit'))),
+                  TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _perform(() async {
+                                if (await _confirm(
+                                        _t('删除年度任务？', 'Delete annual task?'),
+                                        segment.title) &&
+                                    mounted) {
+                                  await widget.actions.deleteAnnual(segment);
+                                }
+                              }),
+                      child: Text(_t('删除', 'Delete'))),
+                ]),
+              ])),
+      Divider(height: 32, color: theme.dividerColor),
+      Row(children: [
+        Expanded(
+            child: Text(
+                _t('子任务 ${segment.completedSubtaskCount}/${segment.subtasks.length}',
+                    'Subtasks ${segment.completedSubtaskCount}/${segment.subtasks.length}'),
+                style: theme.textTheme.titleMedium)),
+        PlanOrderButton(
+            order: PlanOrder.subtasks(segment),
+            isChinese: _zh,
+            isBusy: _busy,
+            onSave: widget.actions.reorderPlans),
+      ]),
+      Text(_t('独立于任务进度', 'Independent of task progress')),
+      for (final entry in segment.subtasks.indexed)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          key: ValueKey('android-subtask-${segment.id}-${entry.$1}'),
+          value: entry.$2.completed,
+          title: Text(entry.$2.title),
+          subtitle: entry.$2.detail.isEmpty ? null : Text(entry.$2.detail),
+          onChanged: _busy
+              ? null
+              : (value) => _saveSegment(segment.copyWith(subtasks: [
+                    for (final item in segment.subtasks.indexed)
+                      item.$1 == entry.$1
+                          ? item.$2.copyWith(completed: value ?? false)
+                          : item.$2,
+                  ])),
+        ),
+      TextButton.icon(
+          onPressed: _busy ? null : () => _editAnnual(segment),
+          icon: const Icon(Icons.checklist),
+          label: Text(_t('添加／编辑子任务', 'Add / edit subtasks'))),
+    ]));
   }
+
+  // Keep acknowledgements in the pinned ruler. Inserting a list item above
+  // the current card moves all six controls under the user's finger.
+  Widget _annualFilterRow() {
+    final message = _error ?? widget.bannerMessage;
+    final detail = widget.bannerMessage;
+    return SizedBox(
+      height: 48,
+      child: Row(children: [
+        TextButton(
+            key: const ValueKey('android-all-months'),
+            onPressed: () => setState(() => _monthSelection.value = null),
+            child: Text(_t('全年', 'All year'), maxLines: 1)),
+        if (message == null)
+          Expanded(
+              child: Text(
+                  _filterMonth == null
+                      ? _t('左右滑动月份刻度', 'Scroll the month ruler')
+                      : _t('筛选 $_filterMonth 月', 'Month $_filterMonth'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis))
+        else ...[
+          Expanded(
+              child: Semantics(
+            liveRegion: true,
+            child: TextButton(
+              key: const ValueKey('android-annual-notice'),
+              style: TextButton.styleFrom(
+                  alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
+              onPressed: () => showThemedDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  scrollable: true,
+                  content: Text(detail == null || detail == message
+                      ? message
+                      : '$message\n$detail'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: Text(_t('关闭', 'Close'))),
+                  ],
+                ),
+              ),
+              child:
+                  Text(message, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          )),
+          if (_error != null)
+            IconButton(
+                onPressed: _busy ? null : _reload,
+                tooltip: _t('重试', 'Retry'),
+                icon: const Icon(Icons.refresh)),
+          IconButton(
+              onPressed: () {
+                if (_error != null) setState(() => _error = null);
+                if (widget.bannerMessage != null) widget.onClearBanner();
+              },
+              tooltip: _t('关闭提示', 'Dismiss notice'),
+              icon: const Icon(Icons.close)),
+        ],
+      ]),
+    );
+  }
+
+  // Progress saves and receipts change the list and the notice, but the
+  // twelve buttons only depend on the selected month, width and theme.
+  late final _monthRuler = _LinkedMonths(
+    offset: _monthOffset,
+    builder: (width) => ValueListenableBuilder<int?>(
+      valueListenable: _monthSelection,
+      builder: (context, selected, _) {
+        final grid = AnnualMonthGrid(width);
+        final highlight = Theme.of(context).colorScheme.primaryContainer;
+        return SizedBox(
+          height: 48,
+          child: Row(children: [
+            for (var month = 1; month <= 12; month++) ...[
+              if (month > 1) const SizedBox(width: AnnualMonthGrid.gap),
+              SizedBox(
+                width: grid.cellWidth,
+                child: Semantics(
+                  selected: month == selected,
+                  child: TextButton(
+                    key: ValueKey('android-filter-month-$month'),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      backgroundColor: month == selected ? highlight : null,
+                    ),
+                    onPressed: () => setState(() {
+                      _monthSelection.value =
+                          _filterMonth == month ? null : month;
+                    }),
+                    child: Text('$month'),
+                  ),
+                ),
+              ),
+            ],
+          ]),
+        );
+      },
+    ),
+  );
 
   Widget _header() => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -671,52 +855,8 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
                       _busy ? null : (value) => _switch(value.single),
                 )),
             if (_horizon == _Horizon.year) ...[
-              Row(children: [
-                TextButton(
-                    key: const ValueKey('android-all-months'),
-                    onPressed: () => setState(() => _filterMonth = null),
-                    child: Text(_t('全年', 'All year'))),
-                Expanded(
-                    child: Text(
-                        _filterMonth == null
-                            ? _t('左右滑动月份刻度', 'Scroll the month ruler')
-                            : _t('筛选 $_filterMonth 月', 'Month $_filterMonth'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis)),
-              ]),
-              _LinkedMonths(
-                  offset: _monthOffset,
-                  builder: (width) {
-                    final grid = AnnualMonthGrid(width);
-                    return SizedBox(
-                        height: 48,
-                        child: Row(children: [
-                          for (var month = 1; month <= 12; month++) ...[
-                            if (month > 1)
-                              const SizedBox(width: AnnualMonthGrid.gap),
-                            SizedBox(
-                                width: grid.cellWidth,
-                                child: Semantics(
-                                    selected: month == _filterMonth,
-                                    child: TextButton(
-                                        key: ValueKey(
-                                            'android-filter-month-$month'),
-                                        style: TextButton.styleFrom(
-                                            padding: EdgeInsets.zero,
-                                            backgroundColor:
-                                                month == _filterMonth
-                                                    ? Theme.of(context)
-                                                        .colorScheme
-                                                        .primaryContainer
-                                                    : null),
-                                        onPressed: () => setState(() =>
-                                            _filterMonth = _filterMonth == month
-                                                ? null
-                                                : month),
-                                        child: Text('$month')))),
-                          ]
-                        ]));
-                  }),
+              _annualFilterRow(),
+              _monthRuler,
             ],
           ]),
         ),
@@ -724,12 +864,13 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
 
   @override
   Widget build(BuildContext context) {
-    final segments = widget.annual.segments
-        .where((task) =>
-            _filterMonth == null ||
-            (_filterMonth! >= task.startMonth &&
-                _filterMonth! <= task.endMonth))
-        .toList();
+    final yearly = _horizon == _Horizon.year;
+    final month = _filterMonth;
+    final segments = yearly && month != null
+        ? widget.annual.segments
+            .where((task) => month >= task.startMonth && month <= task.endMonth)
+            .toList()
+        : widget.annual.segments;
     final headerHeight =
         math.max(72.0, MediaQuery.textScalerOf(context).scale(14) + 52) +
             (_horizon == _Horizon.year ? 100 : 0);
@@ -740,8 +881,13 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
           SliverPersistentHeader(
               pinned: true,
               delegate: _PlanHeader(height: headerHeight, child: _header())),
-          if (widget.isBusy)
-            const SliverToBoxAdapter(child: LinearProgressIndicator()),
+          if (widget.isBusy || yearly)
+            SliverToBoxAdapter(
+                child: SizedBox(
+                    height: 4,
+                    child: widget.isBusy
+                        ? const LinearProgressIndicator()
+                        : null)),
           SliverPadding(
               padding: const EdgeInsets.only(top: 12, bottom: 32),
               sliver: SliverList.list(children: [
@@ -752,7 +898,7 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
                           onPressed: widget.onOpenAssistant,
                           icon: const Icon(Icons.auto_awesome_outlined),
                           label: Text(_t('规划一天', 'Plan a day')))),
-                if (widget.bannerMessage != null)
+                if (!yearly && widget.bannerMessage != null)
                   _panel(ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(widget.bannerMessage!),
@@ -760,7 +906,7 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
                           onPressed: widget.onClearBanner,
                           tooltip: _t('关闭提示', 'Dismiss notice'),
                           icon: const Icon(Icons.close)))),
-                if (_error != null)
+                if (!yearly && _error != null)
                   _panel(Column(children: [
                     Text(_error!),
                     TextButton(
@@ -822,7 +968,11 @@ class _AndroidPlansViewState extends State<AndroidPlansView> {
                   if (segments.isEmpty)
                     _panel(Text(
                         _t('当前范围还没有年度任务', 'No annual tasks in this range'))),
-                  for (final segment in segments) _annualCard(segment),
+                  for (final segment in segments)
+                    Builder(
+                      key: ValueKey('android-annual-card-${segment.id}'),
+                      builder: (_) => _annualCard(segment),
+                    ),
                 ],
               ])),
         ]);

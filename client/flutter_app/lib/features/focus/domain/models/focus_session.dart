@@ -111,6 +111,39 @@ class FocusSession {
     );
   }
 
+  /// Presentation only. Never pass this tentative value to the notification
+  /// bridge, time accounting or a linked pomodoro.
+  FocusSession preview({required bool running, required bool paused}) {
+    final now = DateTime.now();
+    final current = advanceTo(now);
+    if (!current.active) return current;
+    return FocusSession(
+      sessionId: sessionId,
+      active: running,
+      paused: paused,
+      taskName: taskName,
+      stageName: running ? current.stageName : 'finished',
+      startTime: startTime,
+      plannedEndTime: now
+          .add(Duration(seconds: current.remainingSeconds))
+          .toIso8601String(),
+      actualEndTime: running ? '' : now.toIso8601String(),
+      plannedMinutes: plannedMinutes,
+      elapsedSeconds: current.elapsedSeconds,
+      remainingSeconds: running ? current.remainingSeconds : 0,
+      bindPomodoro: bindPomodoro,
+      manualPomodoro: manualPomodoro,
+      pomodoroStudyMinutes: pomodoroStudyMinutes,
+      pomodoroBreakMinutes: pomodoroBreakMinutes,
+      currentCycleNo: current.currentCycleNo,
+      completedPomodoroCount: current.completedPomodoroCount,
+      stageRemainingSeconds: running ? current.stageRemainingSeconds : 0,
+      referenceTime: now,
+      pomodoroElapsedOffsetSeconds: pomodoroElapsedOffsetSeconds,
+      pomodoroCompletedBaseCount: pomodoroCompletedBaseCount,
+    );
+  }
+
   FocusSession tick() {
     return advanceTo(referenceTime.add(const Duration(seconds: 1)));
   }

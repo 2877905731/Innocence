@@ -13,11 +13,13 @@ import '../../features/memos/domain/models/memo_overview.dart';
 import '../../features/plans/domain/models/annual_plan_overview.dart';
 import '../../features/plans/domain/models/month_plan_overview.dart';
 import '../../features/plans/domain/models/today_plan.dart';
+import '../../features/plans/domain/models/plan_completion.dart';
 import '../../features/plans/domain/models/plan_order.dart';
 import '../../features/plans/domain/models/weekly_plan_template.dart';
 import '../../features/settings/domain/models/widget_setting.dart';
 import '../../features/stats/domain/models/stats_overview.dart';
 import 'local_profile.dart';
+import 'summary_preview.dart';
 import 'offline_sync_models.dart';
 import '../../features/assistant/domain/assistant_models.dart';
 
@@ -36,6 +38,7 @@ class OfflineStore {
   final DatabaseFactory? _databaseFactory;
   final OfflineDatabasePathProvider? _databasePathProvider;
   Database? _database;
+  Future<void>? _opening;
 
   Future<Map<String, dynamic>?> loadAssistantRecovery(String owner) =>
       _loadAssistantRecovery(owner);
@@ -68,9 +71,12 @@ class OfflineStore {
   }
 
   Future<void> initialize() async {
-    if (_database != null) {
-      return;
-    }
+    if (_database != null) return;
+    // Startup, the preview and the completion queue can reach SQLite together.
+    await (_opening ??= _openDatabase().whenComplete(() => _opening = null));
+  }
+
+  Future<void> _openDatabase() async {
     final factory = _databaseFactory ?? _defaultDatabaseFactory();
     final path = _databasePathProvider == null
         ? await _defaultDatabasePath()
@@ -78,12 +84,15 @@ class OfflineStore {
     _database = await factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 9,
+        version: 12,
         onConfigure: (database) async {
           await database.execute('PRAGMA foreign_keys = ON');
         },
         onCreate: (database, version) => _createSchema(database),
         onUpgrade: (database, oldVersion, newVersion) async {
+          if (oldVersion < 12) await _createSummaryTable(database);
+          if (oldVersion < 11) await _createOnlinePlans(database);
+          if (oldVersion < 10) await _createOnlineCompletionTable(database);
           if (oldVersion < 9) await _createPomodoroStudyTable(database);
           if (oldVersion < 8) await _createPomodoroTable(database);
           if (oldVersion < 7) {
@@ -158,6 +167,7 @@ class OfflineStore {
   }
 
   Future<void> close() async {
+    await _opening;
     final database = _database;
     _database = null;
     await database?.close();
@@ -450,38 +460,39 @@ class OfflineStore {
     int days = 7,
   }) async {
     final database = await _readyDatabase();
-    final rangeDays = days == 30 ? 30 : 7;
+    if (!StatsOverview.ranges.contains(days)) {
+      throw ArgumentError.value(days, 'days');
+    }
+    final allTime = days == StatsOverview.allTime;
     final today = DateTime.now();
-    final start = DateTime(today.year, today.month, today.day)
-        .subtract(Duration(days: rangeDays - 1));
-    final endExclusive = DateTime(today.year, today.month, today.day)
-        .add(const Duration(days: 1));
+    String dateAt(int offset) =>
+        _formatDate(DateTime(today.year, today.month, today.day + offset));
+    // All three local sources use ISO date keys. Filter before decoding
+    // snapshots so short ranges never aggregate the owner's entire history.
+    final bounds = [ownerScope, allTime ? '' : dateAt(1 - days), dateAt(1)];
     final planRows = await database.rawQuery(
       '''SELECT p.plan_date,
         COUNT(i.item_id) AS total_count,
         COALESCE(SUM(CASE WHEN i.completed = 1 THEN 1 ELSE 0 END), 0)
           AS completed_count
       FROM local_daily_plan p
-      LEFT JOIN local_daily_plan_item i
+      INNER JOIN local_daily_plan_item i
         ON p.owner_scope = i.owner_scope AND p.plan_date = i.plan_date
       WHERE p.owner_scope = ? AND p.plan_date >= ? AND p.plan_date < ?
       GROUP BY p.plan_date
       ORDER BY p.plan_date''',
-      [ownerScope, _formatDate(start), _formatDate(endExclusive)],
+      bounds,
     );
     final planByDate = <String, Map<String, Object?>>{
       for (final row in planRows) '${row['plan_date']}': row,
     };
     final focusRows = await database.query(
       'local_focus_session',
-      where: 'owner_scope = ?',
-      whereArgs: [ownerScope],
-      orderBy: 'start_time',
+      where: 'owner_scope = ? AND start_time >= ? AND start_time < ?',
+      whereArgs: bounds,
     );
     final studyMinutesByDate = <String, int>{};
     final pomodoroByDate = <String, int>{};
-    var totalStudyDurationMinutes = 0;
-    var totalPomodoroCompleted = 0;
     for (final row in focusRows) {
       final startTime = DateTime.tryParse('${row['start_time']}');
       if (startTime == null) {
@@ -489,8 +500,6 @@ class OfflineStore {
       }
       final durationMinutes = _localFocusDurationMinutes(row, today);
       final pomodoroCount = _localPomodoroCount(row, durationMinutes);
-      totalStudyDurationMinutes += durationMinutes;
-      totalPomodoroCompleted += pomodoroCount;
       final date = _formatDate(startTime);
       studyMinutesByDate.update(
         date,
@@ -505,7 +514,10 @@ class OfflineStore {
     }
 
     final studyRecords = await database.query('local_pomodoro_study',
-        where: 'owner_scope = ?', whereArgs: [ownerScope]);
+        columns: ['snapshot'],
+        where: 'owner_scope = ? AND substr(record_key, -10) >= ? '
+            'AND substr(record_key, -10) < ?',
+        whereArgs: bounds);
     final extraMs = <String, int>{};
     for (final row in studyRecords) {
       final record = PomodoroStudyRecord.fromJson(
@@ -514,21 +526,22 @@ class OfflineStore {
           ifAbsent: () => record.creditedMs);
       pomodoroByDate.update(record.date, (v) => v + record.completedRounds,
           ifAbsent: () => record.completedRounds);
-      totalPomodoroCompleted += record.completedRounds;
     }
     for (final entry in extraMs.entries) {
       final minutes = entry.value ~/ 60000;
       studyMinutesByDate.update(entry.key, (v) => v + minutes,
           ifAbsent: () => minutes);
-      totalStudyDurationMinutes += minutes;
     }
 
     final trend = <StatsTrendPoint>[];
     var completedTaskCount = 0;
     var totalTaskCount = 0;
-    for (var offset = 0; offset < rangeDays; offset += 1) {
-      final date = start.add(Duration(days: offset));
-      final dateText = _formatDate(date);
+    final dates = allTime
+        ? ({...planByDate.keys, ...studyMinutesByDate.keys, ...pomodoroByDate.keys}
+            .toList()..sort())
+        : List.generate(days, (index) => dateAt(index + 1 - days));
+    for (final dateText in dates) {
+      final date = DateTime.parse(dateText);
       final plan = planByDate[dateText];
       final dayCompleted = plan?['completed_count'] as int? ?? 0;
       final dayTotal = plan?['total_count'] as int? ?? 0;
@@ -537,7 +550,7 @@ class OfflineStore {
       trend.add(
         StatsTrendPoint(
           date: dateText,
-          label: '${date.month}/${date.day}',
+          label: allTime ? dateText : '${date.month}/${date.day}',
           hasPlan: dayTotal > 0,
           studyDurationMinutes: studyMinutesByDate[dateText] ?? 0,
           pomodoroCompletedCount: pomodoroByDate[dateText] ?? 0,
@@ -552,11 +565,12 @@ class OfflineStore {
       );
     }
     return StatsOverview(
-      rangeDays: rangeDays,
-      activePlanDays:
-          planRows.where((row) => (row['total_count'] as int? ?? 0) > 0).length,
-      totalStudyDurationMinutes: totalStudyDurationMinutes,
-      totalPomodoroCompleted: totalPomodoroCompleted,
+      rangeDays: days,
+      activePlanDays: planRows.length,
+      totalStudyDurationMinutes:
+          trend.fold<int>(0, (sum, day) => sum + day.studyDurationMinutes),
+      totalPomodoroCompleted:
+          trend.fold<int>(0, (sum, day) => sum + day.pomodoroCompletedCount),
       totalCheckInDays: 0,
       totalFailedCheckInAttempts: 0,
       planCompletionRate: totalTaskCount <= 0
@@ -1636,7 +1650,168 @@ class OfflineStore {
     return '$directory${Platform.pathSeparator}innocence_local.db';
   }
 
+  static Future<void> _createSummaryTable(DatabaseExecutor db) =>
+      db.execute('''CREATE TABLE IF NOT EXISTS online_summary (
+        owner_scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        item_count INTEGER NOT NULL,
+        secondary INTEGER NOT NULL,
+        saved_ms INTEGER NOT NULL,
+        PRIMARY KEY(owner_scope, kind)
+      )''');
+
+  Future<void> writeSummary(String owner, SummaryPreview preview) async {
+    if (owner.isEmpty || !preview.validAt(DateTime.now())) return;
+    await (await _readyDatabase()).insert('online_summary', {
+      'owner_scope': owner,
+      'kind': preview.kind.name,
+      'item_count': preview.count,
+      'secondary': preview.secondary,
+      'saved_ms': preview.savedAt.millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<SummaryPreview?> readSummary(String owner, SummaryKind kind) async {
+    final rows = await (await _readyDatabase()).query('online_summary',
+        where: 'owner_scope = ? AND kind = ?', whereArgs: [owner, kind.name]);
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    if (row['saved_ms'] is! int || row['item_count'] is! int ||
+        row['secondary'] is! int) {
+      return null;
+    }
+    final savedMs = row['saved_ms'] as int;
+    if (savedMs <= 0 || savedMs > DateTime.now().millisecondsSinceEpoch) return null;
+    final preview = SummaryPreview(kind, row['item_count'] as int,
+        row['secondary'] as int, DateTime.fromMillisecondsSinceEpoch(savedMs));
+    return preview.validAt(DateTime.now()) ? preview : null;
+  }
+
+  Future<void> clearSummaries(String owner, [SummaryKind? kind]) async {
+    await (await _readyDatabase()).delete('online_summary',
+        where: kind == null ? 'owner_scope = ?' : 'owner_scope = ? AND kind = ?',
+        whereArgs: [owner, if (kind != null) kind.name]);
+  }
+
+  static Future<void> _createOnlinePlans(DatabaseExecutor db) =>
+      db.execute('''CREATE TABLE IF NOT EXISTS online_daily_snapshot (
+        owner_scope TEXT NOT NULL,
+        plan_date TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY(owner_scope, plan_date, kind)
+      )''');
+
+  Future<void> writeOnlinePlan(String owner, TodayPlan plan,
+      {bool draft = false}) async {
+    final db = await _readyDatabase();
+    final payload = jsonEncode({
+      'planDate': plan.planDate,
+      'dayRevision': plan.dayRevision,
+      'planName': plan.planName,
+      'items': [
+        for (final item in plan.items)
+          {...item.toSaveJson(), 'id': item.id, 'sortOrder': item.sortOrder}
+      ]
+    });
+    await db.transaction((txn) async {
+      if (!draft) {
+        await txn.delete('online_daily_snapshot',
+            where: "owner_scope = ? AND kind = 'cache' AND plan_date < ?",
+            whereArgs: [owner, plan.planDate]);
+        final rows = await txn.query('online_daily_snapshot',
+            columns: ['revision'],
+            where: "owner_scope = ? AND kind = 'cache' AND plan_date = ?",
+            whereArgs: [owner, plan.planDate]);
+        if (rows.isNotEmpty &&
+            (rows.first['revision'] as int) > plan.dayRevision) {
+          return;
+        }
+      }
+      await txn.insert(
+          'online_daily_snapshot',
+          {
+            'owner_scope': owner,
+            'plan_date': plan.planDate,
+            'kind': draft ? 'draft' : 'cache',
+            'revision': plan.dayRevision,
+            'payload': payload
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  Future<TodayPlan?> readOnlinePlan(String owner, String date,
+      {bool draft = false}) async {
+    final rows = await (await _readyDatabase()).query('online_daily_snapshot',
+        where: 'owner_scope = ? AND plan_date = ? AND kind = ?',
+        whereArgs: [owner, date, draft ? 'draft' : 'cache']);
+    if (rows.isEmpty) return null;
+    final data =
+        jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
+    if (data['planDate'] != date ||
+        data['dayRevision'] != rows.first['revision'] ||
+        data['items'] is! List) {
+      throw const FormatException('Invalid local plan');
+    }
+    return TodayPlan.fromJson(data);
+  }
+
+  Future<void> clearOnlineDraft(String owner, String date) async {
+    await (await _readyDatabase()).delete('online_daily_snapshot',
+        where: "owner_scope = ? AND plan_date = ? AND kind = 'draft'",
+        whereArgs: [owner, date]);
+  }
+
+  Future<void> clearOnlinePlans(String owner) async {
+    await (await _readyDatabase()).delete('online_daily_snapshot',
+        where: 'owner_scope = ?', whereArgs: [owner]);
+  }
+
+  static Future<void> _createOnlineCompletionTable(DatabaseExecutor db) =>
+      db.execute('''CREATE TABLE IF NOT EXISTS online_plan_completion (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_scope TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE(owner_scope, operation_id)
+      )''');
+
+  Future<void> enqueueCompletion(String owner, PlanCompletion operation) async {
+    await (await _readyDatabase()).insert('online_plan_completion', {
+      'owner_scope': owner,
+      'operation_id': operation.id,
+      'payload': jsonEncode(operation.toJson()),
+    });
+  }
+
+  Future<List<PlanCompletion>> pendingCompletions(String owner) async {
+    final rows = await (await _readyDatabase()).query('online_plan_completion',
+        columns: ['payload'],
+        where: 'owner_scope = ?',
+        whereArgs: [owner],
+        orderBy: 'sequence');
+    return rows
+        .map((row) => PlanCompletion.fromJson(
+            jsonDecode(row['payload'] as String) as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> removeCompletion(String owner, String id) async {
+    await (await _readyDatabase()).delete('online_plan_completion',
+        where: 'owner_scope = ? AND operation_id = ?', whereArgs: [owner, id]);
+  }
+
+  Future<void> clearCompletions(String owner) async {
+    await (await _readyDatabase()).delete('online_plan_completion',
+        where: 'owner_scope = ?', whereArgs: [owner]);
+  }
+
   static Future<void> _createSchema(Database database) async {
+    await _createSummaryTable(database);
+    await _createOnlinePlans(database);
+    await _createOnlineCompletionTable(database);
     await _createPomodoroTable(database);
     await _createPomodoroStudyTable(database);
     await _createAssistantTables(database);
@@ -1813,9 +1988,13 @@ class OfflineStore {
         PRIMARY KEY (local_profile_id, aggregate_type, local_aggregate_id)
       )''',
     ];
+    // onCreate already runs in a transaction. Submit the ordered DDL in one
+    // platform call and let the outer transaction roll back on any error.
+    final batch = database.batch();
     for (final statement in statements) {
-      await database.execute(statement);
+      batch.execute(statement);
     }
+    await batch.commit(noResult: true);
     await _createLocalWidgetSettingTable(database);
   }
 

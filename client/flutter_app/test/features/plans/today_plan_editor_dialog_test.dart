@@ -12,6 +12,50 @@ void _testDesktop(
 }
 
 void main() {
+  _testDesktop(
+      'a recovered draft stays editable on disk failure and never auto-submits',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final saved = <TodayPlan>[];
+    var uploads = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (context) => Scaffold(
+                  body: TextButton(
+                      onPressed: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => TodayPlanEditorDialog(
+                                initialPlan: TodayPlan.empty().copyWith(
+                                    planName: 'Review', dayRevision: 9),
+                                recoveredDraft: true,
+                                onSaveLocal: (draft) async {
+                                  saved.add(draft);
+                                  return saved.length == 2;
+                                },
+                                onSaveResult: (draft) async {
+                                  uploads++;
+                                  return true;
+                                },
+                              )),
+                      child: const Text('Open')),
+                ))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    final save = find.byKey(const ValueKey('today-plan-save-local'));
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(save, findsOneWidget);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(save, findsNothing);
+    expect(saved.last.dayRevision, 9);
+    expect(saved.last.planName, 'Review');
+    expect(uploads, 0);
+  });
+
   _testDesktop('a blank task archive can be created with a flexible task', (
     tester,
   ) async {

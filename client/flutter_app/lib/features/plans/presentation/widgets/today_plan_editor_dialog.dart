@@ -30,6 +30,8 @@ class TodayPlanEditorDialog extends StatefulWidget {
     required this.initialPlan,
     this.onSave,
     this.onSaveResult,
+    this.onSaveLocal,
+    this.recoveredDraft = false,
     this.onSaveArchive,
     this.onSaveAsArchive,
     this.archiveMode = false,
@@ -39,6 +41,8 @@ class TodayPlanEditorDialog extends StatefulWidget {
   final TodayPlan initialPlan;
   final Future<void> Function(TodayPlan plan)? onSave;
   final Future<bool> Function(TodayPlan plan)? onSaveResult;
+  final Future<bool> Function(TodayPlan plan)? onSaveLocal;
+  final bool recoveredDraft;
   final Future<bool> Function(TodayPlan plan)? onSaveArchive;
   final Future<bool> Function(String archiveName, TodayPlan plan)?
       onSaveAsArchive;
@@ -59,6 +63,7 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
   _EditablePlanBlock? _activeBlock;
   String? _validationMessage;
   bool _dirty = false;
+  late int _revision;
   bool _saving = false;
   DateTime? _savedAt;
   String? _archiveSavedMessage;
@@ -72,6 +77,8 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
   @override
   void initState() {
     super.initState();
+    _revision = widget.initialPlan.dayRevision;
+    _dirty = widget.recoveredDraft;
     _planNameController = TextEditingController(
       text: widget.initialPlan.planName == 'Today'
           ? ''
@@ -420,7 +427,7 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
         for (final entry in orderedItems.indexed)
           entry.$2.copyWith(sortOrder: entry.$1)
       ],
-      dayRevision: widget.initialPlan.dayRevision,
+      dayRevision: _revision,
     );
   }
 
@@ -595,10 +602,38 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
     setState(() {
       _saving = false;
       _dirty = false;
+      _revision++;
       _savedAt = DateTime.now();
       _validationMessage = null;
     });
   }
+
+  Widget _draftButton() => IconButton(
+        key: const ValueKey('today-plan-save-local'),
+        tooltip: _text('保存到本机并关闭', 'Save on this device and close'),
+        icon: const Icon(Icons.save_alt_outlined),
+        onPressed: !_dirty || _saving
+            ? null
+            : () async {
+                final draft = _draftPlan();
+                setState(() => _saving = true);
+                try {
+                  if (await widget.onSaveLocal!(draft)) {
+                    if (mounted) Navigator.of(context).pop();
+                    return;
+                  }
+                } catch (_) {
+                  // Keep the editable copy open on a storage failure.
+                }
+                if (mounted) {
+                  setState(() {
+                    _saving = false;
+                    _validationMessage = _text(
+                        '无法保存到本机，请重试。', 'Cannot save locally. Please retry.');
+                  });
+                }
+              },
+      );
 
   Future<void> _requestClose() async {
     if (!_dirty) {
@@ -821,6 +856,7 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                         const SizedBox(height: 6),
                       ],
                       Row(children: [
+                        if (widget.onSaveLocal != null) _draftButton(),
                         TextButton(
                           onPressed: _saving ? null : _requestClose,
                           child: Text(_text('关闭', 'Close')),
@@ -1080,6 +1116,7 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                         ),
                       ),
                       const Spacer(),
+                      if (widget.onSaveLocal != null) _draftButton(),
                       TextButton(
                         onPressed: _saving ? null : _requestClose,
                         child: Text(_text('关闭', 'Close')),

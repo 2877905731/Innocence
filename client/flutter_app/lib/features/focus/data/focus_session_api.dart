@@ -16,12 +16,20 @@ class FocusSessionApi {
         headers: session.authHeaders, body: record.request);
   }
 
-  Future<FocusSession> getCurrentSession(AppSession session) async {
+  Future<FocusSession> getCurrentSession(AppSession session,
+      {bool validate = false}) async {
     final data = await _apiClient.get(
       'focus/session/current',
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        (validate &&
+            (data['active'] is! bool ||
+                (data['active'] == true &&
+                    (data['sessionId'] is! int ||
+                        (data['sessionId'] as int) <= 0 ||
+                        data['remainingSeconds'] is! int ||
+                        data['paused'] is! bool))))) {
       throw const ApiException('Failed to load the current focus session.');
     }
     return FocusSession.fromJson(data);
@@ -54,7 +62,11 @@ class FocusSessionApi {
         'pomodoroBreakMinutes': pomodoroBreakMinutes,
       },
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['active'] != true ||
+        data['sessionId'] is! int ||
+        (data['sessionId'] as int) <= 0 ||
+        data['remainingSeconds'] is! int) {
       throw const ApiException('Failed to start the focus session.');
     }
     return FocusSession.fromJson(data);
@@ -71,7 +83,11 @@ class FocusSessionApi {
         if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       },
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['active'] != false ||
+        (data['sessionId'] != null &&
+            sessionId != null &&
+            data['sessionId'] != sessionId)) {
       throw const ApiException('Failed to finish the focus session.');
     }
     return FocusSession.fromJson(data);
@@ -97,23 +113,33 @@ class FocusSessionApi {
     return FocusSession.fromJson(data);
   }
 
-  Future<FocusSession> pauseSession(AppSession session) async {
+  Future<FocusSession> pauseSession(AppSession session,
+      {int? sessionId}) async {
     final data = await _apiClient.post(
       'focus/session/pause',
+      body: {if (sessionId != null) 'sessionId': sessionId},
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['active'] is! bool ||
+        (sessionId != null && data['sessionId'] != sessionId) ||
+        (data['active'] == true && data['paused'] != true)) {
       throw const ApiException('Failed to pause the focus session.');
     }
     return FocusSession.fromJson(data);
   }
 
-  Future<FocusSession> resumeSession(AppSession session) async {
+  Future<FocusSession> resumeSession(AppSession session,
+      {int? sessionId}) async {
     final data = await _apiClient.post(
       'focus/session/resume',
+      body: {if (sessionId != null) 'sessionId': sessionId},
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['active'] != true ||
+        (sessionId != null && data['sessionId'] != sessionId) ||
+        data['paused'] != false) {
       throw const ApiException('Failed to resume the focus session.');
     }
     return FocusSession.fromJson(data);

@@ -1,10 +1,16 @@
 package com.innocence.server.modules.plan.service;
 
+import com.innocence.server.common.sync.HomeChange;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.innocence.server.common.exception.BusinessException;
 import com.innocence.server.common.exception.ErrorCode;
 import com.innocence.server.modules.notification.service.NotificationService;
 import com.innocence.server.modules.plan.domain.DailyPlan;
 import com.innocence.server.modules.plan.domain.DailyPlanItem;
+import com.innocence.server.modules.plan.domain.CompletionReceipt;
+import com.innocence.server.modules.plan.dto.request.CompletePlanItemRequest;
+import com.innocence.server.modules.plan.dto.response.CompletePlanItemResponse;
 import com.innocence.server.modules.plan.domain.WeeklyPlanTemplate;
 import com.innocence.server.modules.plan.domain.WeeklyPlanTemplateItem;
 import com.innocence.server.modules.plan.domain.AnnualPlanSegment;
@@ -32,6 +38,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.Objects;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
@@ -48,13 +57,16 @@ public class StudyPlanService {
 
     private final StudyPlanMapper studyPlanMapper;
     private final NotificationService notificationService;
+    private final ApplicationEventPublisher events;
 
     public StudyPlanService(
             StudyPlanMapper studyPlanMapper,
-            NotificationService notificationService
+            NotificationService notificationService,
+            ApplicationEventPublisher events
     ) {
         this.studyPlanMapper = studyPlanMapper;
         this.notificationService = notificationService;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -214,10 +226,15 @@ public class StudyPlanService {
                     totalPlannedMinutes
             ));
         }
-        List<AnnualPlanSegmentResponse> segments = studyPlanMapper
-                .findAnnualSegmentsByUserIdAndYear(userId, year)
-                .stream()
-                .map(this::buildAnnualSegmentResponse)
+        List<AnnualPlanSegment> parents = studyPlanMapper.findAnnualSegmentsByUserIdAndYear(userId, year);
+        Map<Long, List<AnnualPlanSubtask>> bySegment = new HashMap<>();
+        if (!parents.isEmpty()) {
+            for (AnnualPlanSubtask task : studyPlanMapper.findAnnualSubtasksByUserIdAndYear(userId, year)) {
+                bySegment.computeIfAbsent(task.getSegmentId(), key -> new ArrayList<>()).add(task);
+            }
+        }
+        List<AnnualPlanSegmentResponse> segments = parents.stream()
+                .map(segment -> buildAnnualSegmentResponse(segment, bySegment.getOrDefault(segment.getId(), List.of())))
                 .toList();
         return new AnnualPlanOverviewResponse(year, months, segments);
     }
@@ -229,7 +246,10 @@ public class StudyPlanService {
         List<TodayPlanItemRequest> requestItems = request.getItems() == null ? new ArrayList<>() : request.getItems();
         validateShortPlanItems(requestItems);
 
-        lockDay(userId, normalizedPlanDate);
+        long version = lockDay(userId, normalizedPlanDate);
+        if (request.getBaseRevision() != null && request.getBaseRevision() != version) {
+            throw new BusinessException(4101, "日计划已在其他设备更新，请核对最新计划后再保存。");
+        }
 
         DailyPlan existingPlan = studyPlanMapper.findDailyPlanByUserIdAndDate(userId, normalizedPlanDate);
         boolean shouldClearPlan = requestItems.isEmpty() && (request.getPlanName() == null || request.getPlanName().isBlank());
@@ -239,7 +259,7 @@ public class StudyPlanService {
                 studyPlanMapper.deleteDailyPlanItemsByPlanId(existingPlan.getId());
                 studyPlanMapper.deleteDailyPlanById(existingPlan.getId());
             }
-            studyPlanMapper.advanceDayRevision(userId, normalizedPlanDate);
+            advanceDay(userId, normalizedPlanDate);
             return getTodayPlan(userId, normalizedPlanDate);
         }
 
@@ -273,7 +293,7 @@ public class StudyPlanService {
             studyPlanMapper.insertDailyPlanItem(item);
         }
 
-        studyPlanMapper.advanceDayRevision(userId, normalizedPlanDate);
+        advanceDay(userId, normalizedPlanDate);
         TodayPlanResponse response = getTodayPlan(userId, normalizedPlanDate);
         notificationService.createPlanCompletionNotifications(
                 userId,
@@ -283,6 +303,76 @@ public class StudyPlanService {
                 response.getTotalCount()
         );
         return response;
+    }
+
+    @Transactional
+    public CompletePlanItemResponse completeItem(Long userId, Long itemId, CompletePlanItemRequest request) {
+        if (itemId == null || itemId <= 0 || !itemId.toString().equals(request.clientEntityId())
+                || request.operationId().equals(request.previousOperationId())) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "无效的任务或操作标识。");
+        }
+        LocalDate date = request.planDate();
+        String operation = request.operationId().toString();
+        String previous = Objects.toString(request.previousOperationId(), null);
+        long revision = lockDay(userId, date);
+        CompletionReceipt receipt = studyPlanMapper.completionReceipt(userId, operation);
+        if (receipt != null) {
+            if (!date.equals(receipt.planDate()) || !itemId.equals(receipt.itemId())
+                    || !request.completed().equals(receipt.completed())
+                    || !request.baseRevision().equals(receipt.baseRevision())
+                    || !Objects.equals(previous, receipt.previousId())) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "该操作标识已用于其他请求。");
+            }
+            return new CompletePlanItemResponse(operation, receipt.outcome(), receipt.appliedRevision(),
+                    receipt.updateTime(), getTodayPlan(userId, date));
+        }
+
+        DailyPlan day = studyPlanMapper.findDailyPlanByUserIdAndDate(userId, date);
+        if (day == null) throw new BusinessException(ErrorCode.NOT_FOUND, "任务不存在。");
+        DailyPlanItem item = studyPlanMapper.findDailyPlanItemsByPlanId(day.getId()).stream()
+                .filter(row -> itemId.equals(row.getId()) && userId.equals(row.getUserId()))
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "任务不存在。"));
+
+        long observed = request.baseRevision();
+        boolean conflict = observed > revision;
+        if (previous != null) {
+            CompletionReceipt prior = studyPlanMapper.completionReceipt(userId, previous);
+            if (prior == null || !itemId.equals(prior.itemId()) || !date.equals(prior.planDate())
+                    || "conflict".equals(prior.outcome())) {
+                conflict = true;
+            } else {
+                // Rapid consecutive taps may have been queued before the first acknowledgement.
+                observed = Math.max(observed, prior.appliedRevision());
+            }
+        }
+        int target = request.completed() ? 1 : 0;
+        boolean changed = !Objects.equals(item.getStatus(), target);
+        if (changed && observed < revision) {
+            Long lastChange = studyPlanMapper.lastCompletionRevision(userId, itemId);
+            if (lastChange != null && lastChange > observed) conflict = true;
+        }
+        String outcome = conflict ? "conflict" : changed ? "applied" : "unchanged";
+        if (changed && !conflict) {
+            if (studyPlanMapper.setItemCompletion(userId, day.getId(), itemId, target) != 1) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "任务不存在。");
+            }
+            advanceDay(userId, date);
+            revision++;
+        }
+        TodayPlanResponse plan = getTodayPlan(userId, date);
+        if (changed && !conflict) {
+            notificationService.createPlanCompletionNotifications(userId, plan.getPlanDate(),
+                    plan.getPlanName(), plan.getCompletedCount(), plan.getTotalCount());
+        }
+        LocalDateTime time = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        studyPlanMapper.insertCompletionReceipt(userId, new CompletionReceipt(operation, date, itemId,
+                request.completed(), request.baseRevision(), previous, outcome, revision, time));
+        return new CompletePlanItemResponse(operation, outcome, revision, time, plan);
+    }
+
+    void advanceDay(Long userId, LocalDate date) {
+        studyPlanMapper.advanceDayRevision(userId, date);
+        events.publishEvent(HomeChange.plan(userId));
     }
 
     /** Common lock order: owner first, then date, including legacy saves and template imports. */
@@ -324,7 +414,7 @@ public class StudyPlanService {
             item.setPlannedMinutes((request.getEndSlot() - request.getStartSlot()) * 30);
             item.setSortOrder(order++); studyPlanMapper.insertDailyPlanItem(item); added.add(item);
         }
-        studyPlanMapper.advanceDayRevision(userId, date);
+        advanceDay(userId, date);
         return new AssistantAddition(getTodayPlan(userId, date), List.copyOf(added), created);
     }
 
@@ -345,21 +435,21 @@ public class StudyPlanService {
         }
         for (Long id : itemIds) studyPlanMapper.deleteAssistantItem(userId, plan.getId(), id);
         if (createdPlan && items.size() == itemIds.size()) studyPlanMapper.deleteDailyPlanById(plan.getId());
-        studyPlanMapper.advanceDayRevision(userId, date);
+        advanceDay(userId, date);
         return getTodayPlan(userId, date);
     }
 
     @Transactional(readOnly = true)
     public List<WeeklyPlanTemplateResponse> getWeeklyTemplates(Long userId) {
         List<WeeklyPlanTemplate> templates = studyPlanMapper.findWeeklyTemplatesByUserId(userId);
-        List<WeeklyPlanTemplateResponse> responses = new ArrayList<>();
-
-        for (WeeklyPlanTemplate template : templates) {
-            List<WeeklyPlanTemplateItem> items = studyPlanMapper.findWeeklyTemplateItemsByTemplateId(template.getId());
-            responses.add(buildWeeklyTemplateResponse(template, items));
+        if (templates.isEmpty()) return List.of();
+        Map<Long, List<WeeklyPlanTemplateItem>> byTemplate = new HashMap<>();
+        for (WeeklyPlanTemplateItem item : studyPlanMapper.findTemplateItemsByUserId(userId)) {
+            byTemplate.computeIfAbsent(item.getTemplateId(), key -> new ArrayList<>()).add(item);
         }
-
-        return responses;
+        return templates.stream()
+                .map(template -> buildWeeklyTemplateResponse(template, byTemplate.getOrDefault(template.getId(), List.of())))
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -596,10 +686,9 @@ public class StudyPlanService {
         return itemsByPlanId;
     }
 
-    private AnnualPlanSegmentResponse buildAnnualSegmentResponse(AnnualPlanSegment segment) {
-        List<AnnualPlanSubtaskResponse> subtasks = studyPlanMapper
-                .findAnnualPlanSubtasksBySegmentId(segment.getId(), segment.getUserId())
-                .stream()
+    private AnnualPlanSegmentResponse buildAnnualSegmentResponse(
+            AnnualPlanSegment segment, List<AnnualPlanSubtask> tasks) {
+        List<AnnualPlanSubtaskResponse> subtasks = tasks.stream()
                 .map(subtask -> new AnnualPlanSubtaskResponse(
                         String.valueOf(subtask.getId()),
                         subtask.getTitle(),

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:innocence_flutter/core/config/app_config.dart';
@@ -12,12 +13,18 @@ class ApiClient {
     HttpClient? httpClient,
     String? baseUrl,
     bool? offlineOnly,
-  })  : _httpClient = httpClient ?? HttpClient(),
+  })  : _httpClient =
+            httpClient ?? (baseUrl == null ? _transport : HttpClient()),
         _offlineOnly = offlineOnly ?? AppConfig.offlineOnlyBuild,
         _baseUri = Uri.parse(baseUrl ?? AppConfig.apiBaseUrl);
 
+  // Only the socket pool is shared. Credentials are supplied per request.
+  static final HttpClient _transport = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 12)
+    ..idleTimeout = const Duration(seconds: 30);
   final HttpClient _httpClient;
   final Uri _baseUri;
+  String get endpointScope => _baseUri.toString();
   final bool _offlineOnly;
 
   void _requireNetworkEnabled() {
@@ -114,7 +121,7 @@ class ApiClient {
       request.add(bytes);
       request.add(suffix);
 
-      return _readResponse(await request.close());
+      return await _readResponse(await request.close());
     } on SocketException {
       throw const ApiException('暂时无法连接本地服务，请先启动后端服务。');
     } on HandshakeException {
@@ -154,7 +161,7 @@ class ApiClient {
         request.add(utf8.encode(jsonEncode(body)));
       }
 
-      return _readResponse(await request.close(), requestId: requestId);
+      return await _readResponse(await request.close(), requestId: requestId);
     } on SocketException {
       throw ApiException('暂时无法连接服务，请检查网络。', requestId: requestId);
     } on HandshakeException {
@@ -166,11 +173,20 @@ class ApiClient {
     }
   }
 
+  // Keep the socket and authenticated request outside the isolate closure.
+  // Multi-year histories can contain thousands of daily points.
+  static const _largeResponseLength = 128 * 1024;
+  static Future<dynamic> _decodeLargeResponse(String json) =>
+      Isolate.run(() => jsonDecode(json));
+
   Future<dynamic> _readResponse(HttpClientResponse response,
       {String? requestId}) async {
     final rawResponse = await utf8.decoder.bind(response).join();
-    final payload =
-        rawResponse.isEmpty ? <String, dynamic>{} : jsonDecode(rawResponse);
+    final payload = switch (rawResponse.length) {
+      0 => <String, dynamic>{},
+      >= _largeResponseLength => await _decodeLargeResponse(rawResponse),
+      _ => jsonDecode(rawResponse),
+    };
 
     if (payload is! Map<String, dynamic>) {
       throw const ApiException('服务器返回了无法识别的数据。');

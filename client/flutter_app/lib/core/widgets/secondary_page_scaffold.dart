@@ -133,11 +133,13 @@ class _SecondaryPageHeader extends StatelessWidget {
                 children: [
                   Text(title,
                       style: Theme.of(context).textTheme.headlineMedium),
-                  const SizedBox(height: 8),
-                  Text(
-                    description,
-                    style: Theme.of(context).textTheme.bodyLarge,
-                  ),
+                  if (description.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      description,
+                      style: Theme.of(context).textTheme.bodyLarge,
+                    ),
+                  ],
                 ],
               ),
             ),

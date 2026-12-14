@@ -119,16 +119,29 @@ class FocusTimerDialPainter extends CustomPainter {
           ..strokeCap = StrokeCap.round);
     Offset point(double angle, double distance) =>
         center + Offset(math.cos(angle) * distance, math.sin(angle) * distance);
+    // The dial scrolls with the home cards. Group disjoint ticks by stroke
+    // so replaying its display list needs only two draws for the scale.
+    final majorTicks = Path();
+    final minorTicks = Path();
     for (var i = 0; i < 60; i++) {
       final major = i % 5 == 0;
       final angle = i / 60 * math.pi * 2 - math.pi / 2;
-      canvas.drawLine(
-          point(angle, radius * (major ? .76 : .81)),
-          point(angle, radius * .86),
-          Paint()
-            ..color = major ? ink : line
-            ..strokeWidth = major ? 1.6 : 1);
+      final start = point(angle, radius * (major ? .76 : .81));
+      final end = point(angle, radius * .86);
+      (major ? majorTicks : minorTicks)
+        ..moveTo(start.dx, start.dy)
+        ..lineTo(end.dx, end.dy);
     }
+    final tickPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = line
+      ..strokeWidth = 1;
+    canvas.drawPath(minorTicks, tickPaint);
+    canvas.drawPath(
+        majorTicks,
+        tickPaint
+          ..color = ink
+          ..strokeWidth = 1.6);
     for (final mark in [0, 15, 30, 45]) {
       final painter = TextPainter(
           text: TextSpan(

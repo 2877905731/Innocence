@@ -1,6 +1,8 @@
 import 'package:innocence_flutter/features/focus/application/pomodoro_controller.dart';
 import 'package:innocence_flutter/features/updates/update_controller.dart';
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:innocence_flutter/core/platform/focus_notice_bridge.dart';
 import '../features/assistant/application/assistant_controller.dart';
 import '../features/assistant/data/assistant_api.dart';
@@ -14,6 +16,7 @@ import 'package:innocence_flutter/app/team_workspace_snapshot.dart';
 import 'package:innocence_flutter/core/config/app_config.dart';
 import 'package:innocence_flutter/core/local/local_profile.dart';
 import 'package:innocence_flutter/core/local/offline_store.dart';
+import 'package:innocence_flutter/core/local/summary_preview.dart';
 import 'package:innocence_flutter/core/local/offline_sync_models.dart';
 import 'package:innocence_flutter/core/network/api_exception.dart';
 import 'package:innocence_flutter/core/platform/desktop_widget_bridge.dart';
@@ -55,6 +58,12 @@ import 'package:innocence_flutter/features/sync/data/offline_sync_api.dart';
 import 'package:innocence_flutter/features/team/data/team_api.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_chat_overview.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_overview.dart';
+import 'package:innocence_flutter/features/plans/domain/models/plan_completion.dart';
+
+part 'session_completions.dart';
+part 'session_home_sync.dart';
+part 'session_refresh.dart';
+part 'session_previews.dart';
 
 enum SessionStatus {
   initializing,
@@ -67,6 +76,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   SessionController({
     required AuthApi authApi,
     required AuthLocalStorage localStorage,
+    this.enableHomeSync = false,
     required AppLanguageController languageController,
     OfflineStore? offlineStore,
     AssistantApi? assistantApi,
@@ -181,7 +191,24 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   AppSession? _session;
   LocalProfile? _localProfile;
   UserProfile? _profile;
+  final bool enableHomeSync;
+  _HomeSync? _homeSync;
   FocusSession _focusSession = FocusSession.empty();
+  late final focusClock = ValueNotifier<FocusSession>(focusSession);
+
+  void _publishTick() {
+    if (AppConfig.capabilities.usesPcLayout ||
+        AppConfig.capabilities.isAndroidPhone) {
+      focusClock.value = focusSession;
+    } else {
+      notifyListeners();
+    }
+  }
+
+  FocusSession? _focusPreview;
+  Timer? _previewTicker;
+  int _focusEpoch = 0;
+  bool get isSyncingFocus => _focusPreview != null;
   CheckInStatus _checkInStatus = CheckInStatus.empty();
   StatsOverview _statsOverview = StatsOverview.empty();
   TeamOverview _teamOverview = TeamOverview.empty();
@@ -190,6 +217,95 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   MemoOverview _memoOverview = MemoOverview.empty();
   NotificationOverview _notificationOverview = NotificationOverview.empty();
   TodayPlan _todayPlan = TodayPlan.empty();
+  _CompletionQueue? _completions;
+  TodayPlan? _startupPreview;
+  TodayPlan? get startupPreview => _startupPreview;
+  Future<void> _cacheWrites = Future.value();
+  SessionPreviews? _previews;
+  SessionPreviews? get previews => _previews;
+  int _summaryEpoch = 0;
+  int _teamEpoch = 0;
+  int _memoVersion = 0;
+  final _reads = <(_Section, int), Future<Object>>{};
+
+  // A foreground read may join the same pending network request. A new
+  // refresh after a write must never join a pre-write read.
+  Future<T> _share<T extends Object>(
+      _Section section, int variant, Future<T> Function() request) {
+    final key = (section, variant);
+    final existing = _reads[key];
+    if (existing != null) return existing as Future<T>;
+    late final Future<T> result;
+    result = request().timeout(const Duration(seconds: 15)).whenComplete(() {
+      if (identical(_reads[key], result)) _reads.remove(key);
+    });
+    _reads[key] = result;
+    return result;
+  }
+
+  Future<StatsOverview> _readStats(AppSession owner, int days) => _share(
+      _Section.stats, days, () => _statsApi.getOverview(owner, days: days));
+
+  Future<TeamOverview> _readTeam(AppSession owner) =>
+      _share(_Section.team, 0, () => _teamApi.getCurrentTeam(owner));
+
+  void _publishStats(StatsOverview value) {
+    final invalidMembers = _teamEpoch > 0 &&
+        value.teammates.any((item) =>
+            !_teamOverview.inTeam ||
+            item.teamId != _teamOverview.teamId ||
+            !_teamOverview.members.any((member) =>
+                member.userId == item.userId &&
+                (!item.allowStudyView || member.allowStudyView)));
+    _statsOverview = invalidMembers ? value.withoutTeammates() : value;
+    _previews?._saveStats(value);
+  }
+
+  void _publishTeam(TeamOverview value) {
+    final lostAccess = _teamOverview.inTeam &&
+        (!value.inTeam ||
+            _teamOverview.teamId != value.teamId ||
+            _teamOverview.members.any((old) => !value.members.any((member) =>
+                member.userId == old.userId &&
+                (!old.allowStudyView || member.allowStudyView))));
+    if (lostAccess || !value.inTeam || _teamOverview.teamId != value.teamId) {
+      _teamEpoch++;
+      _teamChatOverview = TeamChatOverview.empty();
+      _reads.removeWhere((key, _) => key.$1 == _Section.chat);
+      if (!value.inTeam || lostAccess) {
+        _statsOverview = _statsOverview.withoutTeammates();
+      }
+    }
+    _teamOverview = value;
+    _previews?._saveTeam(value);
+    if (lostAccess) _previews?._teamChanged();
+  }
+
+  void _publishMemos(MemoOverview value, {required bool total}) {
+    _memoOverview = value;
+    _previews?._saveMemos(value, total: total);
+  }
+
+  void _discardDenied(ApiException? error) {
+    if (error == null ||
+        (!_isAuthenticationFailure(error) &&
+            error.statusCode != 403 &&
+            error.code != 2001)) {
+      return;
+    }
+    _summaryEpoch++;
+    _teamEpoch++;
+    _reads.clear();
+    _previews?._invalidate();
+    _refreshNotice = null;
+    _statsOverview = StatsOverview.empty(_statsRangeDays);
+    _memoOverview = MemoOverview.empty();
+    _teamOverview = TeamOverview.empty();
+    _teamChatOverview = TeamChatOverview.empty();
+  }
+
+  _SummaryLoader? _summaries;
+  String? _refreshNotice;
   WeekPlanOverview _weekPlanOverview = WeekPlanOverview.empty();
   MonthPlanOverview _monthPlanOverview = MonthPlanOverview.empty();
   AnnualPlanOverview _annualPlanOverview = AnnualPlanOverview.empty();
@@ -197,6 +313,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   List<BlacklistItem> _blacklist = const [];
   CurrentDeviceSession? _currentDeviceSession;
   String? _weekAnchorDate;
+  int _statsRequest = 0;
   int _statsRangeDays = 7;
   List<WeeklyPlanTemplate> _weeklyTemplates = const [];
   bool _isBusy = false;
@@ -213,7 +330,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   SessionStatus get status => _status;
   AppSession? get session => _session;
   UserProfile? get profile => _profile;
-  FocusSession get focusSession => _focusSession;
+  FocusSession get focusSession =>
+      _focusPreview?.advanceTo(DateTime.now()) ?? _focusSession;
   CheckInStatus get checkInStatus => _checkInStatus;
   StatsOverview get statsOverview => _statsOverview;
   TeamOverview get teamOverview => _teamOverview;
@@ -221,7 +339,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   FriendOverview get friendOverview => _friendOverview;
   MemoOverview get memoOverview => _memoOverview;
   NotificationOverview get notificationOverview => _notificationOverview;
-  TodayPlan get todayPlan => _todayPlan;
+  TodayPlan get todayPlan => _completions?.project(_todayPlan) ?? _todayPlan;
+  bool get isSavingPlan => _completions?.pending ?? false;
   WeekPlanOverview get weekPlanOverview => _weekPlanOverview;
   MonthPlanOverview get monthPlanOverview => _monthPlanOverview;
   AnnualPlanOverview get annualPlanOverview => _annualPlanOverview;
@@ -232,7 +351,9 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   bool get isBusy => _isBusy;
   bool get isOffline => _status == SessionStatus.offline;
   String? get localOwnerScope => _localProfile?.ownerScope;
-  String? get bannerMessage => _bannerMessage;
+  String? get bannerMessage => isSyncingFocus
+      ? _message('正在同步专注状态…', 'Syncing focus…')
+      : _bannerMessage ?? _completions?.notice ?? _refreshNotice;
   int get unreadNotificationCount => _notificationOverview.unreadCount;
   OfflineImportPreview? get offlineImportPreview => _offlineImportPreview;
   ThemeMode get themeMode => _settingOverview.appearanceSetting.isLightMode
@@ -245,6 +366,201 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
 
   String _weeklyTemplateSavedMessage() {
     return _message('任务存档已保存。', 'Task archive saved.');
+  }
+
+  bool _isCurrent(AppSession owner) =>
+      !_disposed &&
+      _status == SessionStatus.authenticated &&
+      identical(_session, owner);
+
+  Future<void> _restoreCompletions(AppSession owner) async {
+    final queue = _CompletionQueue(this, owner);
+    _completions = queue;
+    await queue.restore();
+    if (!_isCurrent(owner)) return;
+    if (enableHomeSync && !isOfflineOnlyBuild) {
+      final sync = _homeSync = _HomeSync(this, owner);
+      unawaited(sync.connect());
+    }
+  }
+
+  void _cachePlan(AppSession owner) {
+    if (!_isCurrent(owner) ||
+        _todayPlan.planDate != TodayPlan.empty().planDate) {
+      return;
+    }
+    final plan = _todayPlan;
+    final scope = _studyPlanApi.completionOwner(owner);
+    _cacheWrites = _cacheWrites.then((_) async {
+      if (!_isCurrent(owner)) return;
+      try {
+        await _offlineStore.writeOnlinePlan(scope, plan);
+      } catch (_) {
+        // The optional launch cache cannot invalidate an acknowledged write.
+      }
+    });
+  }
+
+  Future<TodayPlan?> Function()? get readTodayDraft {
+    final owner = _session;
+    if (owner == null || !_isCurrent(owner)) return null;
+    final date = _todayPlan.planDate;
+    return () async {
+      if (!_isCurrent(owner)) return null;
+      final draft = await _offlineStore.readOnlinePlan(
+          _studyPlanApi.completionOwner(owner), date,
+          draft: true);
+      return _isCurrent(owner) ? draft : null;
+    };
+  }
+
+  Future<bool> Function(TodayPlan)? get saveTodayDraft {
+    final owner = _session;
+    if (owner == null || !_isCurrent(owner)) return null;
+    return (plan) async {
+      if (!_isCurrent(owner) ||
+          plan.planDate != _todayPlan.planDate ||
+          _isBusy) {
+        return false;
+      }
+      try {
+        await _offlineStore.writeOnlinePlan(
+            _studyPlanApi.completionOwner(owner), plan,
+            draft: true);
+        if (!_isCurrent(owner)) return false;
+        _bannerMessage = _message('草稿已保存在本机，重新打开今日计划可继续编辑。',
+            'Draft saved on this device. Reopen today’s plan to continue.');
+        notifyListeners();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+  }
+
+  Future<bool> Function(TodayPlan) get saveFromEditor {
+    final owner = _session;
+    final local = localOwnerScope;
+    return (plan) async {
+      if (owner != null && _isCurrent(owner)) {
+        return saveTodayPlan(plan, checkRevision: true);
+      }
+      if (owner == null &&
+          isOffline &&
+          local != null &&
+          localOwnerScope == local) {
+        return saveTodayPlan(plan);
+      }
+      return false;
+    };
+  }
+
+  void _resetRefreshes() {
+    _summaryEpoch++;
+    _teamEpoch++;
+    _reads.clear();
+    _previews?._invalidate(close: true, erase: !_disposed);
+    _previews = null;
+    _startupPreview = null;
+    _summaries?.dispose();
+    _summaries = null;
+    _homeSync?.dispose();
+    _homeSync = null;
+    _focusEpoch++;
+    _previewTicker?.cancel();
+    _focusPreview = null;
+    _completions?.stop();
+    _completions = null;
+    _refreshNotice = null;
+  }
+
+  void _schedule(AppSession owner, Iterable<_Section> sections) {
+    if (!_isCurrent(owner)) return;
+    if (!identical(owner, _summaries?.owner)) {
+      _summaries?.dispose();
+      _summaries = _SummaryLoader(this, owner);
+    }
+    _reads.removeWhere((key, _) => sections.contains(key.$1));
+    _summaries!.schedule(sections);
+  }
+
+  void _summaryChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void _summaryFailed(AppSession owner, ApiException? error) {
+    if (!_isCurrent(owner)) return;
+    _discardDenied(error);
+    final expired = error != null && _isAuthenticationFailure(error);
+    final message = expired
+        ? _message('会话已失效，请重新登录。', 'Session expired. Please sign in again.')
+        : _message('部分信息未能刷新，请稍后刷新。',
+            'Some information could not be refreshed. Please refresh later.');
+    if (!expired && _refreshNotice != null) return;
+    _refreshNotice = message;
+    notifyListeners();
+  }
+
+  // Publish only after all primary responses are valid, never a mixture of
+  // partial snapshots. Nonessential sections run separately without isBusy.
+  Future<void> _loadHome(AppSession owner, {bool refreshing = false}) async {
+    late final SettingOverview settings;
+    late final FocusSession focus;
+    late final TodayPlan plan;
+    late final CheckInStatus checkIn;
+    var loading = true;
+    Future<void> showCache() async {
+      try {
+        final date = TodayPlan.empty().planDate;
+        final cached = await _offlineStore.readOnlinePlan(
+            _studyPlanApi.completionOwner(owner), date);
+        if (cached == null ||
+            !loading ||
+            _disposed ||
+            _status != SessionStatus.initializing) {
+          return;
+        }
+        _startupPreview = cached;
+        notifyListeners();
+      } catch (_) {
+        // Corrupt or unavailable cache is ignored. The authenticated reads continue.
+      }
+    }
+
+    try {
+      await Future.wait<void>([
+        _settingsApi.getOverview(owner).then((value) {
+          if (value.accountSetting.userId != owner.userId ||
+              owner.userId <= 0) {
+            throw const ApiException('Invalid account response.',
+                statusCode: 401);
+          }
+          settings = value;
+          if (!refreshing && _status == SessionStatus.initializing && loading) {
+            unawaited(showCache());
+          }
+        }),
+        _focusSessionApi.getCurrentSession(owner).then((value) {
+          focus = value;
+        }),
+        _studyPlanApi.getTodayPlan(owner).then((value) {
+          plan = value;
+        }),
+        _checkInApi.getTodayStatus(owner).then((value) {
+          checkIn = value;
+        }),
+      ], eagerError: true);
+    } finally {
+      loading = false;
+      _startupPreview = null;
+    }
+    if (_disposed || (refreshing && !_isCurrent(owner))) return;
+    _applySettingOverview(settings);
+    _focusSession = focus.advanceTo(DateTime.now());
+    _todayPlan = plan;
+    _checkInStatus = checkIn;
+    _previews ??= SessionPreviews._(this, owner);
+    if (refreshing) _cachePlan(owner);
   }
 
   Future<void> initialize() async {
@@ -297,45 +613,16 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     _status = SessionStatus.initializing;
     notifyListeners();
 
+    // Open the store alongside session recovery. No user data is read until
+    // the account is verified. Consumers retry a failed open and report errors.
+    _offlineStore.initialize().ignore();
     try {
-      final settingsOverview = await _settingsApi.getOverview(savedSession);
-      final focusSession =
-          await _focusSessionApi.getCurrentSession(savedSession);
-      final checkInStatus = await _checkInApi.getTodayStatus(savedSession);
-      final statsOverview = await _statsApi.getOverview(
-        savedSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(savedSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(savedSession)
-          : TeamChatOverview.empty();
-      final friendOverview = await _friendApi.getOverview(savedSession);
-      final memoOverview = await _memoApi.getWidgetSummary(savedSession);
-      final notificationOverview =
-          await _notificationApi.getOverview(savedSession);
-      final todayPlan = await _studyPlanApi.getTodayPlan(savedSession);
-      final weekPlanOverview = await _studyPlanApi.getWeekPlanOverview(
-        savedSession,
-        anchorDate: _weekAnchorDate,
-      );
-      final weeklyTemplates = await _studyPlanApi.getDayTemplates(savedSession);
+      await _loadHome(savedSession);
+      if (_disposed) return;
       _session = savedSession;
-      _applySettingOverview(settingsOverview);
-      _focusSession = focusSession;
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _friendOverview = friendOverview;
-      _memoOverview = memoOverview;
-      _notificationOverview = notificationOverview;
-      _todayPlan = todayPlan;
-      _weekPlanOverview = weekPlanOverview;
-      _weeklyTemplates = weeklyTemplates;
       _bannerMessage = null;
       _status = SessionStatus.authenticated;
+      _cachePlan(savedSession);
       _syncFocusTicker();
     } on ApiException catch (error) {
       final authenticationFailure = _isAuthenticationFailure(error);
@@ -399,16 +686,15 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     if (_status == SessionStatus.authenticated && _session != null) {
-      try {
-        await _prepareOfflineImportPreview(_session!);
-      } on ApiException {
-        _bannerMessage = _message(
-          '离线数据仍保存在本机，联网恢复后可再次导入。',
-          'Offline data remains on this device and can be imported after reconnecting.',
-        );
-      }
+      await _restoreCompletions(savedSession);
+      if (!_isCurrent(savedSession)) return;
+      // Only the completion queue affects the current plan. A large offline
+      // outbox or a slow import preview must not hold up the verified home.
+      unawaited(_prepareOfflineImportPreview(savedSession));
     }
 
+    if (_disposed) return;
+    if (_session case final account?) _schedule(account, _onHome);
     notifyListeners();
   }
 
@@ -471,6 +757,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     final pendingCount = await _offlineStore.pendingOutboxCount(ownerScope);
     await _applyDesktopShellSettings(widgetSetting: localWidgetSetting);
 
+    _resetRefreshes();
     _localProfile = localProfile;
     _session = null;
     _profile = profile;
@@ -644,60 +931,31 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    if (isSyncingFocus || _isBusy) return;
+    if (isSavingPlan) {
+      await _completions?.retry();
+      // A retry returns the current plan. Do not clear a conflict or rejection
+      // immediately with another full refresh.
+      return;
+    }
     await _runBusyAction(() async {
-      final settingsOverview = await _settingsApi.getOverview(currentSession);
-      final focusSession =
-          await _focusSessionApi.getCurrentSession(currentSession);
-      final checkInStatus = await _checkInApi.getTodayStatus(currentSession);
-      final statsOverview = await _statsApi.getOverview(
-        currentSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      final friendOverview = await _friendApi.getOverview(currentSession);
-      final memoOverview = await _memoApi.getWidgetSummary(currentSession);
-      final notificationOverview =
-          await _notificationApi.getOverview(currentSession);
-      final todayPlan = await _studyPlanApi.getTodayPlan(currentSession);
-      final weekPlanOverview = await _studyPlanApi.getWeekPlanOverview(
-        currentSession,
-        anchorDate: _weekAnchorDate,
-      );
-      final weeklyTemplates =
-          await _studyPlanApi.getDayTemplates(currentSession);
-      _applySettingOverview(settingsOverview);
-      _focusSession = focusSession;
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _friendOverview = friendOverview;
-      _memoOverview = memoOverview;
-      _notificationOverview = notificationOverview;
-      _todayPlan = todayPlan;
-      _weekPlanOverview = weekPlanOverview;
-      _monthPlanOverview = await _studyPlanApi.getMonthPlanOverview(
-        currentSession,
-        month: _monthPlanOverview.month,
-      );
-      _annualPlanOverview = await _studyPlanApi.getAnnualPlanOverview(
-        currentSession,
-        year: _annualPlanOverview.year,
-      );
-      _weeklyTemplates = weeklyTemplates;
+      await _loadHome(currentSession, refreshing: true);
+      if (!_isCurrent(currentSession)) return;
       _bannerMessage = null;
+      _refreshNotice = null;
       _syncFocusTicker();
+      _schedule(currentSession, {..._onHome, _Section.month, _Section.year});
     }, fallbackMessage: _message('刷新资料失败。', 'Failed to refresh the profile.'));
   }
 
   Future<void> logout() async {
+    final writes = _completions?._writes;
+    _resetRefreshes();
     _isBusy = true;
     notifyListeners();
     try {
+      await writes;
+      await _cacheWrites;
       await _localStorage.clearSession();
       _session = null;
       _localProfile = null;
@@ -712,6 +970,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       _notificationOverview = NotificationOverview.empty();
       _todayPlan = TodayPlan.empty();
       _weekPlanOverview = WeekPlanOverview.empty();
+      _monthPlanOverview = MonthPlanOverview.empty();
+      _annualPlanOverview = AnnualPlanOverview.empty();
+      _weekAnchorDate = null;
+      _statsRangeDays = 7;
       _settingOverview = SettingOverview.empty();
       _blacklist = const [];
       _currentDeviceSession = null;
@@ -727,10 +989,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void clearBanner() {
-    if (_bannerMessage == null) {
-      return;
-    }
+    if (bannerMessage == null) return;
     _bannerMessage = null;
+    _completions?.notice = null;
+    _refreshNotice = null;
     notifyListeners();
   }
 
@@ -738,7 +1000,11 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     final owner = localOwnerScope;
     final session = _session;
     final offline = isOffline;
-    if (_isBusy || (offline ? owner == null : session == null)) return false;
+    if (_isBusy ||
+        isSavingPlan ||
+        (offline ? owner == null : session == null)) {
+      return false;
+    }
     bool stillCurrent() => offline
         ? isOffline && localOwnerScope == owner
         : identical(_session, session) && !isOffline;
@@ -775,7 +1041,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     return saved && stillCurrent();
   }
 
-  Future<bool> saveTodayPlan(TodayPlan plan) async {
+  Future<bool> saveTodayPlan(TodayPlan plan,
+      {bool checkRevision = false}) async {
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
       return _runBusyAction(() async {
@@ -814,54 +1081,57 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
 
-    return _runBusyAction(() async {
-      final savedPlan = await _studyPlanApi.saveTodayPlan(currentSession, plan);
-      final checkInStatus = await _checkInApi.getTodayStatus(currentSession);
-      final statsOverview = await _statsApi.getOverview(
-        currentSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      final weekPlanOverview = await _studyPlanApi.getWeekPlanOverview(
-        currentSession,
-        anchorDate: _weekAnchorDate,
-      );
+    if (isSavingPlan) return false;
+    final saved = await _runBusyAction(() async {
+      final savedPlan = await _studyPlanApi
+          .saveTodayPlan(currentSession, plan, checkRevision: checkRevision)
+          .timeout(const Duration(seconds: 12));
+      if (!_isCurrent(currentSession)) return;
       if (savedPlan.planDate == _todayPlan.planDate) {
         _todayPlan = savedPlan;
+        _cachePlan(currentSession);
+        if (checkRevision) {
+          try {
+            await _offlineStore.clearOnlineDraft(
+                _studyPlanApi.completionOwner(currentSession), plan.planDate);
+          } catch (_) {
+            // The server has already accepted this version.
+          }
+          if (!_isCurrent(currentSession)) return;
+        }
       }
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _weekPlanOverview = weekPlanOverview;
-      if (_monthPlanOverview.month == savedPlan.planDate.substring(0, 7)) {
-        _monthPlanOverview = await _studyPlanApi.getMonthPlanOverview(
-          currentSession,
-          month: _monthPlanOverview.month,
-        );
-      }
-      if (_annualPlanOverview.year == DateTime.parse(savedPlan.planDate).year) {
-        _annualPlanOverview = await _studyPlanApi.getAnnualPlanOverview(
-          currentSession,
-          year: _annualPlanOverview.year,
-        );
-      }
+      _schedule(currentSession, {
+        ..._afterPlan,
+        if (_monthPlanOverview.days.isNotEmpty &&
+            savedPlan.planDate.startsWith(_monthPlanOverview.month))
+          _Section.month,
+        if (DateTime.tryParse(savedPlan.planDate)?.year ==
+            _annualPlanOverview.year)
+          _Section.year,
+      });
       _bannerMessage = null;
     },
         fallbackMessage:
             _message('保存今日计划失败。', 'Failed to save the today plan.'));
+    return saved && _isCurrent(currentSession);
   }
 
   Future<void> toggleTodayPlanItem(int index, bool completed) async {
-    if (index < 0 || index >= _todayPlan.items.length) {
+    final plan = todayPlan;
+    if (_isBusy || index < 0 || index >= plan.items.length) return;
+    final item = plan.items[index];
+    if (item.completed == completed) return;
+    if (isOffline) {
+      await saveTodayPlan(plan.toggleAt(index, completed));
       return;
     }
-    final updatedPlan = _todayPlan.toggleAt(index, completed);
-    await saveTodayPlan(updatedPlan);
+    if (item.id <= 0) {
+      _bannerMessage =
+          _message('缺少任务编号，请刷新后重试。', 'Missing task ID. Refresh and try again.');
+      notifyListeners();
+      return;
+    }
+    await _completions?.setCompleted(item.id, completed);
   }
 
   Future<void> saveWeeklyTemplate(String templateName) async {
@@ -974,6 +1244,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     String sourcePlanDate,
     List<String> targetPlanDates,
   ) async {
+    if (isSavingPlan) return;
     final currentSession = _session;
     if (currentSession == null) {
       return;
@@ -1044,6 +1315,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> clearPlanDate(String planDate) async {
+    if (isSavingPlan) return;
     final currentSession = _session;
     if (currentSession == null) {
       return;
@@ -1054,11 +1326,11 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         planName: '',
         items: const [],
       );
-      await _studyPlanApi.saveTodayPlan(currentSession, emptyPlan);
-      await _refreshAfterPlanMutation(
-        currentSession,
-        reloadTodayPlan: planDate == _todayPlan.planDate,
-      );
+      final saved =
+          await _studyPlanApi.saveTodayPlan(currentSession, emptyPlan);
+      if (!_isCurrent(currentSession)) return;
+      if (planDate == _todayPlan.planDate) _todayPlan = saved;
+      _schedule(currentSession, _afterPlan);
       _bannerMessage = _message(
         '已清空 $planDate 的计划。',
         'Cleared the $planDate plan.',
@@ -1096,6 +1368,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     required PlanApplyStrategy strategy,
     String successMessage = '',
   }) async {
+    if (isSavingPlan) return;
     final resolvedSuccessMessage = successMessage.isEmpty
         ? _message('日模板已应用。', 'Day template applied.')
         : successMessage;
@@ -1165,6 +1438,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     List<String> planDates, {
     required PlanApplyStrategy strategy,
   }) async {
+    if (isSavingPlan) return;
     final uniqueDates = planDates
         .where((date) => DateTime.tryParse(date.trim()) != null)
         .map((date) => date.trim())
@@ -1234,15 +1508,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
           _todayPlan = plan;
         }
       }
-      await _refreshAfterPlanMutation(currentSession, reloadTodayPlan: false);
-      _monthPlanOverview = await _studyPlanApi.getMonthPlanOverview(
-        currentSession,
-        month: _monthPlanOverview.month,
-      );
-      _annualPlanOverview = await _studyPlanApi.getAnnualPlanOverview(
-        currentSession,
-        year: _annualPlanOverview.year,
-      );
+      _schedule(currentSession, {..._afterPlan, _Section.month, _Section.year});
       _bannerMessage = _message(
         '任务存档已套用到 ${uniqueDates.length} 天。',
         'Task archive applied to ${uniqueDates.length} days.',
@@ -1258,6 +1524,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     int templateId,
     List<String> planDates,
   ) async {
+    if (isSavingPlan) return;
     final currentSession = _session;
     if (currentSession == null) {
       return;
@@ -1308,6 +1575,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, int> templateAssignments,
     List<String> clearDates,
   ) async {
+    if (isSavingPlan) return;
     final currentSession = _session;
     if (currentSession == null) {
       return;
@@ -1400,7 +1668,11 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     if (identityOwner != (isOffline ? localOwnerScope : _session?.userId)) {
       return;
     }
-    if (plan != null && date == _todayPlan.planDate) _todayPlan = plan;
+    if (plan != null &&
+        date == _todayPlan.planDate &&
+        (isOffline || plan.dayRevision >= _todayPlan.dayRevision)) {
+      _todayPlan = plan;
+    }
     if (isOffline && capturedLocal != null) {
       final month = await _offlineStore.loadMonthOverview(
           capturedLocal, date.substring(0, 7));
@@ -1440,32 +1712,12 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     AppSession currentSession, {
     bool reloadTodayPlan = false,
   }) async {
-    final checkInStatus = await _checkInApi.getTodayStatus(currentSession);
-    final statsOverview = await _statsApi.getOverview(
-      currentSession,
-      days: _statsRangeDays,
-    );
-    final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-    final teamChatOverview = teamOverview.inTeam
-        ? await _teamApi.getTeamChat(currentSession)
-        : TeamChatOverview.empty();
-    final weekPlanOverview = await _studyPlanApi.getWeekPlanOverview(
-      currentSession,
-      anchorDate: _weekAnchorDate,
-    );
-    final refreshedTodayPlan = reloadTodayPlan
-        ? await _studyPlanApi.getTodayPlan(currentSession)
-        : null;
-
-    if (refreshedTodayPlan != null) {
-      _todayPlan = refreshedTodayPlan;
+    if (reloadTodayPlan) {
+      final plan = await _studyPlanApi.getTodayPlan(currentSession);
+      if (!_isCurrent(currentSession)) return;
+      _todayPlan = plan;
     }
-    _checkInStatus = checkInStatus;
-    _statsOverview = statsOverview;
-    _statsRangeDays = statsOverview.rangeDays;
-    _teamOverview = teamOverview;
-    _teamChatOverview = teamChatOverview;
-    _weekPlanOverview = weekPlanOverview;
+    _schedule(currentSession, _afterPlan);
   }
 
   TodayPlan _buildReusablePlanCopy(
@@ -1485,51 +1737,17 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _completeAuthentication(AuthResult result) async {
+    _resetRefreshes();
     await _localStorage.saveSession(result.session);
     _session = result.session;
     _profile = result.userInfo;
     _settingOverview = SettingOverview.empty(accountSetting: result.userInfo);
     try {
-      final settingsOverview = await _settingsApi.getOverview(result.session);
-      final focusSession =
-          await _focusSessionApi.getCurrentSession(result.session);
-      final checkInStatus = await _checkInApi.getTodayStatus(result.session);
-      final statsOverview = await _statsApi.getOverview(
-        result.session,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(result.session);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(result.session)
-          : TeamChatOverview.empty();
-      final friendOverview = await _friendApi.getOverview(result.session);
-      final memoOverview = await _memoApi.getWidgetSummary(result.session);
-      final notificationOverview = await _notificationApi.getOverview(
-        result.session,
-      );
-      final todayPlan = await _studyPlanApi.getTodayPlan(result.session);
-      final weekPlanOverview = await _studyPlanApi.getWeekPlanOverview(
-        result.session,
-        anchorDate: _weekAnchorDate,
-      );
-      final weeklyTemplates =
-          await _studyPlanApi.getDayTemplates(result.session);
-      _session = result.session;
-      _applySettingOverview(settingsOverview);
-      _focusSession = focusSession;
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _friendOverview = friendOverview;
-      _memoOverview = memoOverview;
-      _notificationOverview = notificationOverview;
-      _todayPlan = todayPlan;
-      _weekPlanOverview = weekPlanOverview;
-      _weeklyTemplates = weeklyTemplates;
+      await _loadHome(result.session);
+      if (_disposed || !identical(_session, result.session)) return;
       _bannerMessage = null;
       _status = SessionStatus.authenticated;
+      _cachePlan(result.session);
       _syncFocusTicker();
     } on ApiException catch (error) {
       if (!_isAuthenticationFailure(error)) {
@@ -1571,41 +1789,46 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     if (_status == SessionStatus.authenticated) {
-      try {
-        await _prepareOfflineImportPreview(result.session);
-      } on ApiException {
-        _bannerMessage = _message(
-          '离线数据仍保存在本机，联网恢复后可再次导入。',
-          'Offline data remains on this device and can be imported after reconnecting.',
-        );
-      }
+      await _restoreCompletions(result.session);
+      if (!_isCurrent(result.session)) return;
+      unawaited(_prepareOfflineImportPreview(result.session));
     }
+    if (_isCurrent(result.session)) _schedule(result.session, _onHome);
   }
 
-  Future<void> _prepareOfflineImportPreview(AppSession currentSession) async {
-    final localProfile = await _offlineStore.readLocalProfile();
-    if (localProfile == null) {
-      _offlineImportPreview = null;
-      return;
+  Future<void> _prepareOfflineImportPreview(AppSession owner) async {
+    final queue = _completions;
+    bool current() =>
+        queue != null && identical(queue, _completions) && _isCurrent(owner);
+    _offlineImportPreview = null;
+    try {
+      final profile = await _offlineStore.readLocalProfile();
+      if (!current() || profile == null) return;
+      final manifest = await _offlineStore.buildImportManifest(
+        profile.ownerScope,
+        profile.localProfileId,
+      );
+      if (!current() || manifest.pendingOperationCount <= 0) return;
+      final preview = await _offlineSyncApi.preview(owner, manifest);
+      if (!current()) return;
+      if (preview.targetUserId != owner.userId || owner.userId <= 0) {
+        throw const ApiException('Invalid offline import target.');
+      }
+      _offlineImportPreview = preview;
+    } catch (_) {
+      if (!current()) return;
+      _bannerMessage ??= _message(
+        '暂时无法预览离线数据，数据仍保存在本机。',
+        'The import preview is unavailable. Offline data remains on this device.',
+      );
     }
-    final manifest = await _offlineStore.buildImportManifest(
-      localProfile.ownerScope,
-      localProfile.localProfileId,
-    );
-    if (manifest.pendingOperationCount <= 0) {
-      _offlineImportPreview = null;
-      return;
-    }
-    _offlineImportPreview = await _offlineSyncApi.preview(
-      currentSession,
-      manifest,
-    );
+    notifyListeners();
   }
 
   Future<void> importOfflineData(OfflineConflictStrategy strategy) async {
     final preview = _offlineImportPreview;
     final currentSession = _session;
-    if (preview == null || currentSession == null || _isBusy) {
+    if (preview == null || currentSession == null || _isBusy || isSavingPlan) {
       return;
     }
     await _runBusyAction(() async {
@@ -1680,6 +1903,97 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     return error.statusCode == 401 || error.code == 2000;
   }
 
+  // Publish a tentative view without starting system reminders or accounting.
+  // Unlike a general busy action this only serializes commands for the timer.
+  Future<bool> _changeFocus(AppSession owner, FocusSession preview,
+      Future<FocusSession> Function() send, String success,
+      {bool Function()? stillCurrent, bool starting = false}) async {
+    if (!_isCurrent(owner) || _isBusy || isSyncingFocus) return false;
+    final original = _focusSession;
+    final epoch = ++_focusEpoch;
+    bool current() => _isCurrent(owner) && epoch == _focusEpoch;
+    _lastOperationError = null;
+    _focusPreview = preview;
+    if (preview.active && !preview.paused) {
+      _previewTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (current()) _publishTick();
+      });
+    }
+    notifyListeners();
+    try {
+      await pomodoro.checkpoint();
+      if (!current() ||
+          stillCurrent?.call() == false ||
+          original.sessionId != _focusSession.sessionId) {
+        return false;
+      }
+      final confirmed = await send().timeout(const Duration(seconds: 12));
+      if (!current()) return false;
+      _focusSession = confirmed;
+      _bannerMessage = success;
+      _syncFocusTicker();
+      if (starting) {
+        _schedule(owner, {_Section.profile, _Section.team});
+      } else if (!confirmed.active) {
+        _schedule(owner, _afterFocus);
+      }
+      return true;
+    } catch (failure) {
+      if (!current()) return false;
+      final error = failure is ApiException ? failure : null;
+      _discardDenied(error);
+      _lastOperationError =
+          error ?? const ApiException('Unconfirmed focus change');
+      _bannerMessage = error?.message ??
+          _message(
+              '专注状态未确认，请刷新核对。', 'Focus change unconfirmed. Refresh to check.');
+      // Never replay an unconfirmed start, pause or finish.
+      if (error?.statusCode != 401 && error?.statusCode != 403) {
+        unawaited(_readFocus(owner, epoch));
+      }
+      return false;
+    } finally {
+      if (current()) {
+        _previewTicker?.cancel();
+        _focusPreview = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _readFocus(AppSession owner, int epoch) async {
+    try {
+      final result = await _focusSessionApi
+          .getCurrentSession(owner, validate: true)
+          .timeout(const Duration(seconds: 12));
+      if (!_isCurrent(owner) || epoch != _focusEpoch || isSyncingFocus) return;
+      if (_isBusy) {
+        _homeSync?.retryRead();
+        return;
+      }
+      final previous = _focusSession;
+      if (previous.active == result.active &&
+          previous.sessionId == result.sessionId &&
+          previous.paused == result.paused &&
+          previous.manualPomodoro == result.manualPomodoro &&
+          previous.bindPomodoro == result.bindPomodoro &&
+          previous.pomodoroStudyMinutes == result.pomodoroStudyMinutes &&
+          previous.pomodoroBreakMinutes == result.pomodoroBreakMinutes &&
+          (previous.remainingSeconds - result.remainingSeconds).abs() <= 1) {
+        return;
+      }
+      _focusSession = result;
+      _syncFocusTicker();
+      _schedule(owner, _afterFocus);
+      notifyListeners();
+    } catch (error) {
+      if (_isCurrent(owner) && epoch == _focusEpoch) {
+        _summaryFailed(owner, error is ApiException ? error : null);
+        _homeSync?.retryRead();
+      }
+    }
+  }
+
   Future<void> startFocusSession({
     required DateTime endTime,
     String? taskName,
@@ -1687,12 +2001,13 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     int pomodoroStudyMinutes = 0,
     int pomodoroBreakMinutes = 0,
   }) async {
-    await pomodoro.checkpoint();
-    if (bindPomodoro && pomodoro.timer.active) {
-      await pomodoro.finish(fromFocus: true);
-    }
+    if (isSyncingFocus || _isBusy || _focusSession.active) return;
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
+      await pomodoro.checkpoint();
+      if (bindPomodoro && pomodoro.timer.active) {
+        await pomodoro.finish(fromFocus: true);
+      }
       await _runBusyAction(() async {
         _focusSession = await _offlineStore.startFocusSession(
           ownerScope,
@@ -1722,30 +2037,42 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    await _runBusyAction(() async {
-      final focusSession = await _focusSessionApi.startSession(
+    final now = DateTime.now();
+    final minutes = (endTime.difference(now).inMilliseconds / 60000).round();
+    if (minutes < 1 || minutes > 1440) {
+      _bannerMessage =
+          _message('专注时长应为 1 到 1440 分钟。', 'Choose 1 to 1440 minutes.');
+      notifyListeners();
+      return;
+    }
+    final preview = FocusSession.fromJson({
+      'active': true,
+      'taskName': taskName ?? '',
+      'startTime': now.toIso8601String(),
+      'plannedEndTime': endTime.toIso8601String(),
+      'plannedMinutes': minutes,
+      'remainingSeconds': minutes * 60,
+      'bindPomodoro': bindPomodoro,
+      'manualPomodoro': bindPomodoro,
+      'pomodoroStudyMinutes': pomodoroStudyMinutes,
+      'pomodoroBreakMinutes': pomodoroBreakMinutes,
+    });
+    final ok = await _changeFocus(
         currentSession,
-        endTime: endTime,
-        taskName: taskName,
-        bindPomodoro: bindPomodoro,
-        pomodoroStudyMinutes: pomodoroStudyMinutes,
-        pomodoroBreakMinutes: pomodoroBreakMinutes,
-      );
-      final profile = await _authApi.getProfile(currentSession);
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      _focusSession = focusSession;
-      _syncProfile(profile);
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _bannerMessage = _message('专注已开始。', 'Focus session started.');
-      _syncFocusTicker();
-    },
-        fallbackMessage:
-            _message('开始专注失败。', 'Failed to start the focus session.'));
-    if (_focusSession.active) {
+        preview,
+        () => _focusSessionApi.startSession(currentSession,
+            endTime: endTime,
+            taskName: taskName,
+            bindPomodoro: bindPomodoro,
+            pomodoroStudyMinutes: pomodoroStudyMinutes,
+            pomodoroBreakMinutes: pomodoroBreakMinutes),
+        _message('专注已开始。', 'Focus session started.'),
+        starting: true);
+    if (ok && _isCurrent(currentSession) && _focusSession.active) {
+      if (bindPomodoro && pomodoro.timer.active && !pomodoro.timer.bound) {
+        await pomodoro.finish(fromFocus: true);
+      }
+      if (!_isCurrent(currentSession)) return;
       if (bindPomodoro) await _startBoundPomodoro();
       await _syncFocusNotice(requestPermission: true);
     }
@@ -1754,14 +2081,15 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> finishFocusSession() => _finishFocusSession();
 
   Future<void> _finishFocusSession({bool Function()? stillCurrent}) async {
+    if (!_focusSession.active || isSyncingFocus || _isBusy) return;
     final owner = _focusOwner;
     final sessionId = _focusSession.sessionId;
-    await pomodoro.checkpoint();
-    if (stillCurrent?.call() == false) return;
-    if (_focusSession.manualPomodoro) await pomodoro.finish(fromFocus: true);
-    if (owner != _focusOwner || sessionId != _focusSession.sessionId) return;
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
+      await pomodoro.checkpoint();
+      if (stillCurrent?.call() == false) return;
+      if (_focusSession.manualPomodoro) await pomodoro.finish(fromFocus: true);
+      if (owner != _focusOwner || sessionId != _focusSession.sessionId) return;
       await _runBusyAction(() async {
         _focusSession = await _offlineStore.finishFocusSession(
           ownerScope,
@@ -1783,34 +2111,21 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    await _runBusyAction(() async {
-      final focusSession = await _focusSessionApi.finishSession(
+    final bound = _focusSession.manualPomodoro;
+    final ok = await _changeFocus(
         currentSession,
-        sessionId: _focusSession.sessionId,
-      );
-      final profile = await _authApi.getProfile(currentSession);
-      final checkInStatus = await _checkInApi.getTodayStatus(currentSession);
-      final statsOverview = await _statsApi.getOverview(
-        currentSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      _focusSession = focusSession;
-      _syncProfile(profile);
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _bannerMessage = _message('专注已结束。', 'Focus session finished.');
-      _stopFocusTicker();
-      unawaited(pomodoro.updateFocusCoverage());
-    },
-        fallbackMessage:
-            _message('结束专注失败。', 'Failed to finish the focus session.'));
+        _focusSession.preview(running: false, paused: false),
+        () => _focusSessionApi.finishSession(currentSession,
+            sessionId: sessionId),
+        _message('专注已结束。', 'Focus session finished.'),
+        stillCurrent: stillCurrent);
+    if (ok &&
+        bound &&
+        _isCurrent(currentSession) &&
+        pomodoro.timer.bound &&
+        pomodoro.timer.boundSessionId == sessionId) {
+      await pomodoro.finish(fromFocus: true);
+    }
   }
 
   Future<void> configureFocusPomodoro({
@@ -1818,7 +2133,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     required int pomodoroStudyMinutes,
     required int pomodoroBreakMinutes,
   }) async {
-    if (!_focusSession.active || _isBusy) return;
+    if (!_focusSession.active || _isBusy || isSyncingFocus) return;
     final owner = localOwnerScope;
     final account = _session;
     final id = _focusSession.sessionId;
@@ -1863,7 +2178,9 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         _disposed ||
         _isBusy ||
         pomodoro.busy ||
-        _focusOwner == null) return;
+        _focusOwner == null) {
+      return;
+    }
 
     bool matchesTimer() {
       if (_disposed || _isBusy || _focusOwner == null) return false;
@@ -1911,12 +2228,14 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> toggleFocusPause() => _toggleFocusPause();
 
   Future<void> _toggleFocusPause({bool Function()? stillCurrent}) async {
-    await pomodoro.checkpoint();
+    if (isSyncingFocus || _isBusy) return;
     if (!_focusSession.active || stillCurrent?.call() == false) {
       return;
     }
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
+      await pomodoro.checkpoint();
+      if (!_focusSession.active || stillCurrent?.call() == false) return;
       await _runBusyAction(() async {
         _focusSession = _focusSession.paused
             ? await _offlineStore.resumeFocusSession(
@@ -1941,18 +2260,22 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     if (currentSession == null) {
       return;
     }
-    await _runBusyAction(() async {
-      _focusSession = _focusSession.paused
-          ? await _focusSessionApi.resumeSession(currentSession)
-          : await _focusSessionApi.pauseSession(currentSession);
-      _bannerMessage = _focusSession.paused
-          ? _message('计时已暂停。', 'Timer paused.')
-          : _message('计时已继续。', 'Timer resumed.');
-      _syncFocusTicker();
-    }, fallbackMessage: _message('切换计时状态失败。', 'Failed to update the timer.'));
+    final id = _focusSession.sessionId;
+    final pause = !_focusSession.paused;
+    await _changeFocus(
+        currentSession,
+        _focusSession.preview(running: true, paused: pause),
+        () => pause
+            ? _focusSessionApi.pauseSession(currentSession, sessionId: id)
+            : _focusSessionApi.resumeSession(currentSession, sessionId: id),
+        pause
+            ? _message('计时已暂停。', 'Timer paused.')
+            : _message('计时已继续。', 'Timer resumed.'),
+        stillCurrent: stillCurrent);
   }
 
   Future<void> submitTodayCheckIn() async {
+    if (isSavingPlan || isSyncingFocus) return;
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
       if (!_todayPlan.hasItems ||
@@ -1989,25 +2312,14 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
 
     await _runBusyAction(() async {
       final result = await _checkInApi.submitTodayCheckIn(currentSession);
-      final profile = await _authApi.getProfile(currentSession);
-      final statsOverview = await _statsApi.getOverview(
-        currentSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      final notificationOverview = await _notificationApi.getOverview(
-        currentSession,
-      );
+      if (!_isCurrent(currentSession)) return;
       _checkInStatus = result.status;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _notificationOverview = notificationOverview;
-      _syncProfile(profile);
+      _schedule(currentSession, {
+        _Section.profile,
+        _Section.stats,
+        _Section.team,
+        _Section.notifications
+      });
       _bannerMessage = result.message;
     },
         fallbackMessage:
@@ -2035,10 +2347,11 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final teamChatOverview = teamOverview.inTeam
           ? await _teamApi.getTeamChat(currentSession)
           : TeamChatOverview.empty();
+      if (!_isCurrent(currentSession)) return;
       _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
       _bannerMessage = deleted
           ? _message('失败记录已删除。', 'Failure record removed.')
@@ -2362,6 +2675,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     var cleared = false;
     await _runBusyAction(() async {
       cleared = await _settingsApi.clearCache(currentSession);
+      if (!_isCurrent(currentSession)) return;
+      _previews?._invalidate();
       _bannerMessage = cleared
           ? _message('缓存已清理。', 'Cache cleared.')
           : _message('没有清理任何缓存。', 'No cache was cleared.');
@@ -2392,9 +2707,22 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       if (!cancelled) {
         return;
       }
+      final queue = _completions;
+      _resetRefreshes();
+      await queue?._writes;
+      await _cacheWrites;
+      await _offlineStore
+          .clearOnlinePlans(_studyPlanApi.completionOwner(currentSession));
+      await _offlineStore
+          .clearCompletions(_studyPlanApi.completionOwner(currentSession));
       await _offlineStore.clearAssistantOwner('user:${currentSession.userId}');
       await chat.eraseIdentityData('user:${currentSession.userId}');
       await _localStorage.clearSession();
+      _monthPlanOverview = MonthPlanOverview.empty();
+      _annualPlanOverview = AnnualPlanOverview.empty();
+      _teamChatOverview = TeamChatOverview.empty();
+      _weekAnchorDate = null;
+      _statsRangeDays = 7;
       _session = null;
       _profile = null;
       _focusSession = FocusSession.empty();
@@ -2418,16 +2746,18 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<StatsOverview?> loadStatsOverview({int days = 7}) async {
+    if (!StatsOverview.ranges.contains(days)) return null;
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
       StatsOverview? latestOverview;
       await _runBusyAction(() async {
-        latestOverview = await _offlineStore.loadStatsOverview(
+        final result = await _offlineStore.loadStatsOverview(
           ownerScope,
           days: days,
         );
-        _statsRangeDays = days == 30 ? 30 : 7;
-        _statsOverview = latestOverview!;
+        if (!isOffline || localOwnerScope != ownerScope) return;
+        _statsRangeDays = result.rangeDays;
+        _statsOverview = latestOverview = result;
         _bannerMessage = _message(
           '显示的是本机离线记录；签到结果仍需登录后由服务端验证。',
           'Showing local offline records. Check-ins still require server validation after sign-in.',
@@ -2443,20 +2773,18 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     StatsOverview? latestOverview;
+    final epoch = _summaryEpoch;
+    final request = ++_statsRequest;
     await _runBusyAction(() async {
-      final statsOverview =
-          await _statsApi.getOverview(currentSession, days: days);
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      final friendOverview = await _friendApi.getOverview(currentSession);
+      final statsOverview = await _readStats(currentSession, days);
+      if (!_isCurrent(currentSession) ||
+          epoch != _summaryEpoch ||
+          request != _statsRequest) {
+        return;
+      }
       _statsRangeDays = days;
-      _statsOverview = statsOverview;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
-      _friendOverview = friendOverview;
-      latestOverview = statsOverview;
+      _publishStats(statsOverview);
+      latestOverview = _statsOverview;
       _bannerMessage = null;
     },
         fallbackMessage:
@@ -2484,9 +2812,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final teamChatOverview = teamOverview.inTeam
           ? await _teamApi.getTeamChat(currentSession)
           : TeamChatOverview.empty();
-      _statsOverview = statsOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
       _bannerMessage = reminderCount == null
           ? _message('已向队友发送提醒。', 'Reminder sent to your teammate.')
@@ -2712,9 +3041,17 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     MemoOverview? latestOverview;
+    final epoch = _summaryEpoch;
+    final version = _memoVersion;
     await _runBusyAction(() async {
-      final memoOverview = await _memoApi.getOverview(currentSession);
-      _memoOverview = memoOverview;
+      final memoOverview = await _share(
+          _Section.memos, 1, () => _memoApi.getOverview(currentSession));
+      if (!_isCurrent(currentSession) ||
+          epoch != _summaryEpoch ||
+          version != _memoVersion) {
+        return;
+      }
+      _publishMemos(memoOverview, total: false);
       latestOverview = memoOverview;
       _bannerMessage = null;
     }, fallbackMessage: _message('加载备忘录失败。', 'Failed to load memos.'));
@@ -2733,15 +3070,34 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
 
     MemoCardModel? memoDetail;
     await _runBusyAction(() async {
-      memoDetail = await _memoApi.getDetail(
+      final value = await _memoApi.getDetail(
         currentSession,
         memoId: memoId,
       );
+      if (!_isCurrent(currentSession)) return;
+      memoDetail = value;
       _bannerMessage = null;
     },
         fallbackMessage:
             _message('加载备忘录详情失败。', 'Failed to load the memo detail.'));
     return memoDetail;
+  }
+
+  Future<MemoOverview?> _reloadMemosAfterWrite(AppSession owner) async {
+    if (!_isCurrent(owner)) return null;
+    final version = ++_memoVersion;
+    final epoch = _summaryEpoch;
+    _reads.removeWhere((key, _) => key.$1 == _Section.memos);
+    _previews?._replace(SummaryKind.memos, null);
+    _memoOverview = MemoOverview.empty();
+    final value = await _memoApi.getOverview(owner);
+    if (!_isCurrent(owner) ||
+        epoch != _summaryEpoch ||
+        version != _memoVersion) {
+      return null;
+    }
+    _publishMemos(value, total: false);
+    return value;
   }
 
   Future<MemoOverview?> createMemo(MemoCardModel draft) async {
@@ -2769,9 +3125,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         draft: draft,
       );
-      final memoOverview = await _memoApi.getOverview(currentSession);
-      _memoOverview = memoOverview;
-      latestOverview = memoOverview;
+      latestOverview = await _reloadMemosAfterWrite(currentSession);
+      if (latestOverview == null) return;
       _bannerMessage = _message('备忘录已保存。', 'Memo saved.');
     }, fallbackMessage: _message('保存备忘录失败。', 'Failed to save the memo.'));
     return latestOverview;
@@ -2810,9 +3165,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         memoId: memoId,
         draft: draft,
       );
-      final memoOverview = await _memoApi.getOverview(currentSession);
-      _memoOverview = memoOverview;
-      latestOverview = memoOverview;
+      latestOverview = await _reloadMemosAfterWrite(currentSession);
+      if (latestOverview == null) return;
       _bannerMessage = _message('备忘录已更新。', 'Memo updated.');
     }, fallbackMessage: _message('更新备忘录失败。', 'Failed to update the memo.'));
     return latestOverview;
@@ -2843,9 +3197,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         memoId: memoId,
       );
-      final memoOverview = await _memoApi.getOverview(currentSession);
-      _memoOverview = memoOverview;
-      latestOverview = memoOverview;
+      latestOverview = await _reloadMemosAfterWrite(currentSession);
+      if (latestOverview == null) return;
       _bannerMessage = deleted
           ? _message('备忘录已删除。', 'Memo deleted.')
           : _message('没有删除任何备忘录。', 'No memo was deleted.');
@@ -2890,8 +3243,14 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         limit: limit,
       );
       final teamOverview = await _teamApi.getCurrentTeam(currentSession);
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
+      if (!teamOverview.inTeam ||
+          teamChatOverview.teamId != teamOverview.teamId) {
+        _teamChatOverview = TeamChatOverview.empty();
+        return;
+      }
       _teamChatOverview = teamChatOverview;
-      _teamOverview = teamOverview;
       latestOverview = teamChatOverview;
       _bannerMessage = null;
     },
@@ -2917,8 +3276,14 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final notificationOverview = await _notificationApi.getOverview(
         currentSession,
       );
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
+      if (!teamOverview.inTeam ||
+          teamChatOverview.teamId != teamOverview.teamId) {
+        _teamChatOverview = TeamChatOverview.empty();
+        return;
+      }
       _teamChatOverview = teamChatOverview;
-      _teamOverview = teamOverview;
       _notificationOverview = notificationOverview;
       latestOverview = teamChatOverview;
       _bannerMessage = _message('团队消息已发送。', 'Team message sent.');
@@ -2941,8 +3306,14 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final notificationOverview = await _notificationApi.getOverview(
         currentSession,
       );
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
+      if (!teamOverview.inTeam ||
+          teamChatOverview.teamId != teamOverview.teamId) {
+        _teamChatOverview = TeamChatOverview.empty();
+        return;
+      }
       _teamChatOverview = teamChatOverview;
-      _teamOverview = teamOverview;
       _notificationOverview = notificationOverview;
       latestOverview = teamChatOverview;
       _bannerMessage = null;
@@ -2959,13 +3330,44 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     TeamWorkspaceSnapshot? snapshot;
+    final epoch = _summaryEpoch;
+    final previousTeam = _teamOverview;
     await _runBusyAction(() async {
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
+      late TeamOverview teamOverview;
+      late FriendOverview friendOverview;
+      await Future.wait<void>([
+        _readTeam(currentSession).then((value) {
+          teamOverview = value;
+        }),
+        _share(_Section.friends, 0,
+            () => _friendApi.getOverview(currentSession)).then((value) {
+          friendOverview = value;
+        }),
+      ], eagerError: true);
+      if (!_isCurrent(currentSession) || epoch != _summaryEpoch) return;
+      // Friends can arrive after a newer team refresh has revoked membership.
+      // The same shared team response may already have been published.
+      if (!identical(previousTeam, _teamOverview) &&
+          !identical(teamOverview, _teamOverview)) {
+        return;
+      }
+      _publishTeam(teamOverview);
+      _summaries?.consumeChatRefresh();
+      final membership = _teamEpoch;
       final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
+          ? await _share(_Section.chat, teamOverview.teamId,
+              () => _teamApi.getTeamChat(currentSession))
           : TeamChatOverview.empty();
-      final friendOverview = await _friendApi.getOverview(currentSession);
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession) ||
+          epoch != _summaryEpoch ||
+          membership != _teamEpoch) {
+        return;
+      }
+      if (teamOverview.inTeam &&
+          teamChatOverview.teamId != teamOverview.teamId) {
+        throw const ApiException('Team changed while loading the workspace.',
+            statusCode: 403);
+      }
       _teamChatOverview = teamChatOverview;
       _friendOverview = friendOverview;
       snapshot = TeamWorkspaceSnapshot(
@@ -3420,9 +3822,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         days: _statsRangeDays,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
       _bannerMessage = _message(
         '团队已创建，可以把邀请码分享给可信好友。',
@@ -3449,9 +3852,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         days: _statsRangeDays,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
       _bannerMessage = _message('已成功加入团队。', 'Joined the team successfully.');
     }, fallbackMessage: _message('加入团队失败。', 'Failed to join the team.'));
@@ -3472,7 +3876,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final notificationOverview = await _notificationApi.getOverview(
         currentSession,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _friendOverview = friendOverview;
       _notificationOverview = notificationOverview;
       _bannerMessage = _message('团队邀请已发送。', 'Team invitation sent.');
@@ -3508,9 +3913,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       final notificationOverview = await _notificationApi.getOverview(
         currentSession,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
       _friendOverview = friendOverview;
       _notificationOverview = notificationOverview;
@@ -3544,9 +3950,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         days: _statsRangeDays,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
       _bannerMessage = removed
           ? _message('团队成员已移除。', 'Team member removed.')
@@ -3574,9 +3981,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         days: _statsRangeDays,
       );
-      _teamOverview = teamOverview;
+      if (!_isCurrent(currentSession)) return;
+      _publishTeam(teamOverview);
       _teamChatOverview = teamChatOverview;
-      _statsOverview = statsOverview;
+      _publishStats(statsOverview);
       _statsRangeDays = statsOverview.rangeDays;
       _bannerMessage = dissolved
           ? _message('团队已解散。', 'Team dissolved.')
@@ -3659,20 +4067,13 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     final account = _session;
     if (account == null || owner != 'user:${account.userId}') return;
     final records = await _offlineStore.pendingPomodoroStudies(owner);
+    if (records.isEmpty) return;
     for (final record in records) {
       if (_disposed || owner != _focusOwner || account != _session) return;
       await _focusSessionApi.recordPomodoroStudy(account, record);
       await _offlineStore.acknowledgePomodoroStudy(owner, record);
     }
-    final overview =
-        await _statsApi.getOverview(account, days: _statsRangeDays);
-    final profile = await _authApi.getProfile(account);
-    final checkIn = await _checkInApi.getTodayStatus(account);
-    if (_disposed || owner != _focusOwner || account != _session) return;
-    _statsOverview = overview;
-    _syncProfile(profile);
-    _checkInStatus = checkIn;
-    notifyListeners();
+    _schedule(account, {_Section.stats, _Section.profile, _Section.checkIn});
   }
 
   Future<void> _startBoundPomodoro() async {
@@ -3686,7 +4087,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _advanceFocus() {
-    if (!_focusSession.active || _focusSession.paused) return;
+    if (isSyncingFocus || !_focusSession.active || _focusSession.paused) return;
     _focusSession = _focusSession.advanceTo(DateTime.now());
     if (!_focusSession.active) {
       unawaited(pomodoro.syncBoundFocus(_focusSession));
@@ -3694,13 +4095,19 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       _stopFocusTicker();
       unawaited(pomodoro.updateFocusCoverage());
       unawaited(_reconcileFocusCompletion());
+      notifyListeners();
+    } else {
+      _publishTick();
+      // The native reminder may need a new deadline at a Pomodoro boundary.
+      if (_focusSession.bindPomodoro) unawaited(_syncFocusNotice());
     }
-    notifyListeners();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !_disposed) {
+      _homeSync?.resume();
+      unawaited(_completions?.retry());
       _advanceFocus();
       unawaited(_syncFocusNotice(force: true));
     }
@@ -3757,6 +4164,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void notifyListeners() {
+    focusClock.value = focusSession;
     super.notifyListeners();
     unawaited(_syncFocusNotice());
     unawaited(pomodoro.updateIdentity());
@@ -3807,28 +4215,13 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final focusSession =
           await _focusSessionApi.getCurrentSession(currentSession);
-      final profile = await _authApi.getProfile(currentSession);
-      final checkInStatus = await _checkInApi.getTodayStatus(currentSession);
-      final statsOverview = await _statsApi.getOverview(
-        currentSession,
-        days: _statsRangeDays,
-      );
-      final teamOverview = await _teamApi.getCurrentTeam(currentSession);
-      final teamChatOverview = teamOverview.inTeam
-          ? await _teamApi.getTeamChat(currentSession)
-          : TeamChatOverview.empty();
-      if (_disposed ||
+      if (!_isCurrent(currentSession) ||
           completedOwner != _focusOwner ||
           completedSessionId != _focusSession.sessionId) {
         return;
       }
       _focusSession = focusSession;
-      _profile = profile;
-      _checkInStatus = checkInStatus;
-      _statsOverview = statsOverview;
-      _statsRangeDays = statsOverview.rangeDays;
-      _teamOverview = teamOverview;
-      _teamChatOverview = teamChatOverview;
+      _schedule(currentSession, _afterFocus);
       notifyListeners();
     } catch (_) {
       // Keep the local completed state if the silent refresh fails.
@@ -4108,6 +4501,7 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     Future<void> Function() action, {
     String fallbackMessage = '',
   }) async {
+    final actionOwner = _session;
     final resolvedFallbackMessage = fallbackMessage.isEmpty
         ? _message('操作失败，请稍后重试。', 'Operation failed. Please try again.')
         : fallbackMessage;
@@ -4119,31 +4513,38 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
       await action();
       return true;
     } on ApiException catch (error) {
+      if (_disposed || !identical(actionOwner, _session)) return false;
+      _discardDenied(error);
       _bannerMessage = error.message;
       _lastOperationError = error;
       return false;
     } catch (_) {
+      if (_disposed || !identical(actionOwner, _session)) return false;
       _bannerMessage = resolvedFallbackMessage;
       return false;
     } finally {
       _isBusy = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    final writes = _completions?._writes;
+    _resetRefreshes();
     _focusNoticeBridge.setTimerControlHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _languageController.removeListener(_refreshFocusNotices);
     _stopFocusTicker();
+    focusClock.dispose();
     pomodoro.dispose();
     removeListener(updates.identityChanged);
     updates.dispose();
     assistant.dispose();
     chat.dispose();
-    unawaited(_offlineStore.close());
+    unawaited(Future.wait([_cacheWrites, if (writes != null) writes])
+        .whenComplete(_offlineStore.close));
     super.dispose();
   }
 }

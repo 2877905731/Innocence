@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:innocence_flutter/features/plans/domain/models/plan_completion.dart';
 import 'package:innocence_flutter/core/network/api_client.dart';
 import 'package:innocence_flutter/core/network/api_exception.dart';
 import 'package:innocence_flutter/features/auth/domain/models/app_session.dart';
@@ -13,6 +16,25 @@ class StudyPlanApi {
 
   final ApiClient _apiClient;
 
+  Uri get homeSocketUri {
+    final base = Uri.parse(_apiClient.endpointScope);
+    return base
+        .resolve('/ws/app')
+        .replace(scheme: base.scheme == 'https' ? 'wss' : 'ws');
+  }
+
+  String completionOwner(AppSession session) =>
+      'user:${session.userId}:${sha256.convert(utf8.encode(_apiClient.endpointScope))}';
+
+  Future<CompletionResult> completeItem(
+      AppSession session, PlanCompletion operation) async {
+    final result = await _apiClient.put(
+        'plans/today/items/${operation.itemId}/completion',
+        body: operation.toJson(),
+        headers: session.authHeaders);
+    return CompletionResult.parse(result, operation);
+  }
+
   Future<void> reorderPlans(AppSession session, PlanOrder order) async {
     final result = await _apiClient.put('plans/reorder',
         body: order.toJson(), headers: session.authHeaders);
@@ -22,6 +44,7 @@ class StudyPlanApi {
   Future<TodayPlan> getTodayPlan(
     AppSession session, {
     String? planDate,
+    bool validate = false,
   }) async {
     final data = await _apiClient.get(
       _withQuery(
@@ -30,7 +53,16 @@ class StudyPlanApi {
       ),
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        (validate &&
+            (data['dayRevision'] is! int ||
+                data['planDate'] is! String ||
+                data['items'] is! List ||
+                (data['items'] as List).any((item) =>
+                    item is! Map ||
+                    item['id'] is! int ||
+                    item['title'] is! String ||
+                    !const {0, 1, true, false}.contains(item['completed']))))) {
       throw const ApiException('Failed to load the today plan.');
     }
     return TodayPlan.fromJson(data);
@@ -38,14 +70,22 @@ class StudyPlanApi {
 
   Future<TodayPlan> saveTodayPlan(
     AppSession session,
-    TodayPlan plan,
-  ) async {
+    TodayPlan plan, {
+    bool checkRevision = false,
+  }) async {
     final data = await _apiClient.put(
       'plans/today',
-      body: plan.toSaveJson(),
+      body: {
+        ...plan.toSaveJson(),
+        if (checkRevision) 'baseRevision': plan.dayRevision
+      },
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['planDate'] != plan.planDate ||
+        (checkRevision && data['dayRevision'] != plan.dayRevision + 1) ||
+        data['items'] is! List ||
+        (data['items'] as List).length != plan.items.length) {
       throw const ApiException('Failed to save the today plan.');
     }
     return TodayPlan.fromJson(data);

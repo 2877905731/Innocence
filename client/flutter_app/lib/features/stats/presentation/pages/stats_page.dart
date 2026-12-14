@@ -6,6 +6,7 @@ import 'package:innocence_flutter/core/widgets/glass_panel.dart';
 import 'package:innocence_flutter/core/widgets/secondary_page_scaffold.dart';
 import 'package:innocence_flutter/features/account/domain/models/user_profile.dart';
 import 'package:innocence_flutter/features/stats/domain/models/stats_overview.dart';
+import 'package:innocence_flutter/features/stats/presentation/widgets/stats_range_picker.dart';
 
 String _text(BuildContext context, String zh, String en) {
   return localizedText(context, zh, en);
@@ -71,6 +72,7 @@ class _StatsPageState extends State<StatsPage> {
     StatsOverview? nextOverview;
     try {
       nextOverview = await widget.onLoadStatsOverview(days: days);
+      if (nextOverview?.rangeDays != days) nextOverview = null;
     } catch (_) {
       nextOverview = null;
     }
@@ -221,34 +223,32 @@ class _StatsPageState extends State<StatsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final refresh = _isLoading ? null : () => _loadRange(_overview.rangeDays);
+    final refreshLabel = _isLoading
+        ? _text(context, '刷新中', 'Refreshing')
+        : _text(context, '刷新', 'Refresh');
+    final icon = _isLoading
+        ? const SizedBox.square(
+            dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+        : const Icon(Icons.refresh_rounded);
     return SecondaryPageScaffold(
       pinHeader: true,
       backLabel: _text(context, '返回', 'Back'),
       title: _text(context, '统计中心', 'Statistics center'),
-      description: _text(
-        context,
-        '这里集中展示学习时长、签到结果、完成率、趋势图和失败记录。',
-        'Study time, check-in success, completion rate, and low-pressure failure notes all live here.',
-      ),
+      description: compact
+          ? ''
+          : _text(
+              context,
+              '这里集中展示学习时长、签到结果、完成率、趋势图和失败记录。',
+              'Study time, check-in success, completion rate, and low-pressure failure notes all live here.',
+            ),
       headerActions: [
-        OutlinedButton.icon(
-          onPressed: _isLoading
-              ? null
-              : () async {
-                  await _loadRange(_overview.rangeDays);
-                },
-          icon: _isLoading
-              ? const SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.refresh_rounded),
-          label: Text(
-            _isLoading
-                ? _text(context, '刷新中', 'Refreshing')
-                : _text(context, '刷新', 'Refresh'),
-          ),
-        ),
+        if (compact)
+          IconButton(onPressed: refresh, tooltip: refreshLabel, icon: icon)
+        else
+          OutlinedButton.icon(
+              onPressed: refresh, icon: icon, label: Text(refreshLabel)),
       ],
       children: [
         GlassPanel(
@@ -277,6 +277,7 @@ class _StatsPageState extends State<StatsPage> {
         GlassPanel(
           lightStyle: true,
           child: _DailyBreakdownCard(
+            key: ValueKey(_overview.rangeDays),
             overview: _overview,
             metric: _metric,
           ),
@@ -356,46 +357,30 @@ class _StatsHeroCard extends StatelessWidget {
                 Text(
                   _text(
                     context,
-                    '首页保持轻量展示，这里则提供当前时间范围内更完整的学习视图。',
-                    'This page keeps the home page light, while giving the selected range a fuller view.',
+                    overview.isAllTime
+                        ? '截至今天的全部记录，趋势按有记录的日期展示。'
+                        : '选择统计范围，查看学习、计划与签到情况。',
+                    overview.isAllTime
+                        ? 'All records through today. The chart shows days with activity.'
+                        : 'Select a range for study, plans and check-ins.',
                   ),
                   style: textTheme.bodyLarge,
                 ),
               ],
             ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  label: Text(_text(context, '近 7 天', '7 days')),
-                  selected: overview.rangeDays == 7,
-                  onSelected: isLoading
-                      ? null
-                      : (_) async {
-                          await onRangeSelected(7);
-                        },
-                ),
-                ChoiceChip(
-                  label: Text(_text(context, '近 30 天', '30 days')),
-                  selected: overview.rangeDays == 30,
-                  onSelected: isLoading
-                      ? null
-                      : (_) async {
-                          await onRangeSelected(30);
-                        },
-                ),
-              ],
+            StatsRangePicker(
+              days: overview.rangeDays,
+              onChanged: isLoading ? null : onRangeSelected,
             ),
           ],
         ),
         const SizedBox(height: 18),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
+        _SummaryGrid(
           children: [
             _SummaryTile(
-              title: _text(context, '范围学习时长', 'Range study time'),
+              title: overview.isAllTime
+                  ? _text(context, '累计学习时长', 'All-time study')
+                  : _text(context, '范围学习时长', 'Range study time'),
               value:
                   _formatMinutes(context, overview.totalStudyDurationMinutes),
               hint: _text(context, '当前选择范围内已完成的专注学习总时长',
@@ -418,19 +403,21 @@ class _StatsHeroCard extends StatelessWidget {
               hint: _text(
                   context, '当天存在计划条目的日期数量', 'Days that had actual plan items'),
             ),
-            _SummaryTile(
-              title: _text(context, '累计学习时长', 'All-time study'),
-              value: _formatMinutes(context, profile.studyDurationTotal),
-              hint: _text(context, '账号历史累计完成的学习时长',
-                  'Profile total across finished sessions'),
-            ),
-            _SummaryTile(
-              title: _text(context, '累计签到天数', 'All-time check-ins'),
-              value: _text(context, '${profile.checkInDaysTotal} 天',
-                  '${profile.checkInDaysTotal} d'),
-              hint: _text(context, '账号历史累计签到成功天数',
-                  'Lifetime accumulated successful days'),
-            ),
+            if (!overview.isAllTime)
+              _SummaryTile(
+                title: _text(context, '累计学习时长', 'All-time study'),
+                value: _formatMinutes(context, profile.studyDurationTotal),
+                hint: _text(context, '账号历史累计完成的学习时长',
+                    'Profile total across finished sessions'),
+              ),
+            if (!overview.isAllTime)
+              _SummaryTile(
+                title: _text(context, '累计签到天数', 'All-time check-ins'),
+                value: _text(context, '${profile.checkInDaysTotal} 天',
+                    '${profile.checkInDaysTotal} d'),
+                hint: _text(context, '账号历史累计签到成功天数',
+                    'Lifetime accumulated successful days'),
+              ),
           ],
         ),
       ],
@@ -527,7 +514,9 @@ class _TrendDetailCard extends StatelessWidget {
                 value: lensSummary.peakValueLabel,
               ),
               _InfoChip(
-                label: _text(context, '日均值', 'Daily average'),
+                label: overview.isAllTime
+                    ? _text(context, '有记录日均值', 'Average per recorded day')
+                    : _text(context, '日均值', 'Daily average'),
                 value: lensSummary.averageValueLabel,
               ),
               _InfoChip(
@@ -541,6 +530,7 @@ class _TrendDetailCard extends StatelessWidget {
         const SizedBox(height: 20),
         _TrendGraph(
           points: overview.trend,
+          allTime: overview.isAllTime,
           metric: metric,
           height: 260,
         ),
@@ -572,8 +562,9 @@ class _TrendDetailCard extends StatelessWidget {
   }
 }
 
-class _DailyBreakdownCard extends StatelessWidget {
+class _DailyBreakdownCard extends StatefulWidget {
   const _DailyBreakdownCard({
+    super.key,
     required this.overview,
     required this.metric,
   });
@@ -582,47 +573,119 @@ class _DailyBreakdownCard extends StatelessWidget {
   final _TrendMetric metric;
 
   @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+  State<_DailyBreakdownCard> createState() => _DailyBreakdownCardState();
+}
 
+class _DailyBreakdownCardState extends State<_DailyBreakdownCard>
+    with AutomaticKeepAliveClientMixin {
+  bool _expanded = false;
+
+  @override
+  bool get wantKeepAlive => _expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final days = widget.overview.trend;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(_text(context, '每日拆解', 'Daily breakdown'),
-            style: textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Text(
-          _text(
-            context,
-            '每一行都会保留当天足够的上下文信息，不用再跳转别的页面也能看懂当天情况。',
-            'Each row keeps enough context to understand what happened on that day without opening another page.',
-          ),
-          style: textTheme.bodyLarge,
-        ),
-        const SizedBox(height: 18),
-        if (overview.trend.isEmpty)
-          _EmptyStateCard(
-            title: _text(context, '暂时还没有每日数据', 'No daily data yet'),
-            description: _text(
-              context,
-              '开始使用计划、专注和签到后，这里会自动逐步填充真实数据。',
-              'Once you start completing plans, focus sessions, and check-ins, this area will fill in automatically.',
+        Semantics(
+          expanded: _expanded,
+          child: TextButton(
+            key: const ValueKey('stats-daily-toggle'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              minimumSize: const Size.fromHeight(48),
             ),
-          )
-        else
-          Column(
-            children: overview.trend.reversed.map((point) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _DayBreakdownTile(
-                  point: point,
-                  metric: metric,
-                ),
-              );
-            }).toList(),
+            onPressed: () {
+              setState(() => _expanded = !_expanded);
+              updateKeepAlive();
+            },
+            child: Row(children: [
+              Expanded(
+                child: Text(_text(context, '每日拆解', 'Daily breakdown'),
+                    style: Theme.of(context).textTheme.titleLarge),
+              ),
+              const SizedBox(width: 8),
+              Text(_expanded
+                  ? _text(context, '收起', 'Collapse')
+                  : _text(context, '展开', 'Expand')),
+              const SizedBox(width: 4),
+              Icon(_expanded ? Icons.expand_less : Icons.expand_more),
+            ]),
           ),
+        ),
+        if (_expanded) ...[
+          const SizedBox(height: 12),
+          if (days.isEmpty)
+            _EmptyStateCard(
+              title: _text(context, '暂时还没有每日数据', 'No daily data yet'),
+              description: _text(context, '有学习、计划或签到记录后会显示在这里。',
+                  'Study, plans and check-ins will appear here.'),
+            )
+          else
+            _RecordPages(
+              count: days.length,
+              item: (index) {
+                final day = days[days.length - 1 - index];
+                return _DayBreakdownTile(
+                  key: ValueKey('stats-day-${day.date}'),
+                  point: day,
+                  metric: widget.metric,
+                );
+              },
+            ),
+        ],
       ],
     );
+  }
+}
+
+/// Bound the number of materialized tiles even for years of recorded days.
+class _RecordPages extends StatefulWidget {
+  const _RecordPages({super.key, required this.count, required this.item});
+  final int count;
+  final Widget Function(int index) item;
+
+  @override
+  State<_RecordPages> createState() => _RecordPagesState();
+}
+
+class _RecordPagesState extends State<_RecordPages> {
+  static const _size = 7;
+  int _page = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = (widget.count + _size - 1) ~/ _size;
+    final page = _page.clamp(0, pages - 1);
+    return Column(children: [
+      if (pages > 1)
+        Row(children: [
+          IconButton(
+              tooltip: _text(context, '上一页', 'Previous page'),
+              onPressed:
+                  page == 0 ? null : () => setState(() => _page = page - 1),
+              icon: const Icon(Icons.chevron_left)),
+          Expanded(
+            child: Text('${page + 1} / $pages', textAlign: TextAlign.center),
+          ),
+          IconButton(
+              tooltip: _text(context, '下一页', 'Next page'),
+              onPressed: page + 1 == pages
+                  ? null
+                  : () => setState(() => _page = page + 1),
+              icon: const Icon(Icons.chevron_right)),
+        ]),
+      for (var i = page * _size;
+          i < (page + 1) * _size && i < widget.count;
+          i++)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: widget.item(i),
+        ),
+    ]);
   }
 }
 
@@ -747,8 +810,8 @@ class _FailureDigestCard extends StatelessWidget {
           const SizedBox(height: 14),
           Text(
             failures.length == totalFailureCount
-                ? _text(context, '当前已显示该范围内全部失败记录日期。',
-                    'Showing all recorded failure days in this range.')
+                ? _text(context, '共 $totalFailureCount 天有失败记录。',
+                    'Failure records on $totalFailureCount days.')
                 : _text(
                     context,
                     '当前显示 $totalFailureCount 天失败记录中的 ${failures.length} 天。',
@@ -778,17 +841,14 @@ class _FailureDigestCard extends StatelessWidget {
             ),
           )
         else
-          Column(
-            children: failures.map((failure) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _FailureRecordTile(
-                  failure: failure,
-                  isLoading: isLoading,
-                  onDelete: () => onDelete(failure),
-                ),
-              );
-            }).toList(),
+          _RecordPages(
+            key: ValueKey((selectedFilter, selectedSort, totalFailureCount)),
+            count: failures.length,
+            item: (index) => _FailureRecordTile(
+              failure: failures[index],
+              isLoading: isLoading,
+              onDelete: () => onDelete(failures[index]),
+            ),
           ),
       ],
     );
@@ -876,6 +936,32 @@ class _TeammateInsightCard extends StatelessWidget {
   }
 }
 
+class _SummaryGrid extends StatelessWidget {
+  const _SummaryGrid({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      const gap = 12.0;
+      final minWidth = 120 * (MediaQuery.textScalerOf(context).scale(14) / 14);
+      final capacity =
+          ((constraints.maxWidth + gap) / (minWidth + gap)).floor();
+      final columns = [6, 4, 3, 2, 1].firstWhere(
+          (n) => n == 1 || (n <= capacity && children.length % n == 0));
+      final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final tile in children) SizedBox(width: width, child: tile),
+        ],
+      );
+    });
+  }
+}
+
 class _SummaryTile extends StatelessWidget {
   const _SummaryTile({
     required this.title,
@@ -889,30 +975,39 @@ class _SummaryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 220,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-          ),
-          const SizedBox(height: 8),
-          Text(hint, style: Theme.of(context).textTheme.bodySmall),
-        ],
-      ),
-    );
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxWidth < 210;
+      final tile = Container(
+        padding: EdgeInsets.all(compact ? 12 : 16),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(20),
+          border:
+              Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 10),
+            Text(
+              value,
+              style: (compact
+                      ? Theme.of(context).textTheme.titleLarge
+                      : Theme.of(context).textTheme.headlineSmall)
+                  ?.copyWith(
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+            if (!compact) ...[
+              const SizedBox(height: 8),
+              Text(hint, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ],
+        ),
+      );
+      return compact ? Tooltip(message: hint, child: tile) : tile;
+    });
   }
 }
 
@@ -953,6 +1048,7 @@ class _InfoChip extends StatelessWidget {
 
 class _DayBreakdownTile extends StatelessWidget {
   const _DayBreakdownTile({
+    super.key,
     required this.point,
     required this.metric,
   });
@@ -988,7 +1084,9 @@ class _DayBreakdownTile extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '${point.label}  |  ${point.date}',
+                  point.label == point.date
+                      ? point.date
+                      : '${point.label}  |  ${point.date}',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
@@ -1378,37 +1476,33 @@ class _MetricSelectorChip extends StatelessWidget {
 class _TrendGraph extends StatelessWidget {
   const _TrendGraph({
     required this.points,
+    required this.allTime,
     required this.metric,
     this.height = 220,
   });
 
   final List<StatsTrendPoint> points;
+  final bool allTime;
   final _TrendMetric metric;
   final double height;
 
   @override
   Widget build(BuildContext context) {
-    final bars = points.isEmpty
-        ? <_TrendBarData>[]
-        : points
-            .map(
-              (point) => _TrendBarData(
-                label: point.label,
-                value: _trendValueOf(point, metric),
-                tooltip: _trendTooltipOf(context, point, metric),
-              ),
-            )
-            .toList();
-
-    final maxValue = bars.fold<int>(
-      0,
-      (current, bar) => bar.value > current ? bar.value : current,
-    );
+    final maxValue = points.fold<int>(0, (maximum, point) {
+      final value = _trendValueOf(point, metric);
+      return value > maximum ? value : maximum;
+    });
     final safeMaxValue = maxValue <= 0 ? 1 : maxValue;
-    final barWidth = bars.length <= 7 ? 58.0 : 44.0;
+    final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
+    final barWidth = (allTime
+            ? 100.0
+            : points.length <= 7
+                ? 58.0
+                : 48.0) *
+        textScale.clamp(1.0, 2.0);
     final usableBarHeight = height > 88 ? height - 88 : height * 0.6;
 
-    if (bars.isEmpty) {
+    if (points.isEmpty) {
       return _EmptyStateCard(
         title: _text(context, '暂时还没有趋势数据', 'No trend data yet'),
         description: _text(
@@ -1460,11 +1554,14 @@ class _TrendGraph extends StatelessWidget {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-              Text(
-                _trendMetricHint(context, metric),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+              Flexible(
+                child: Text(
+                  _trendMetricHint(context, metric),
+                  textAlign: TextAlign.end,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
               ),
             ],
           ),
@@ -1527,140 +1624,136 @@ class _TrendGraph extends StatelessWidget {
                           }),
                         ),
                       ),
-                      SingleChildScrollView(
+                      ListView.builder(
+                        key: ValueKey(allTime),
                         scrollDirection: Axis.horizontal,
-                        child: SizedBox(
-                          width: bars.length * barWidth,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: List.generate(bars.length, (index) {
-                              final bar = bars[index];
-                              final ratio = bar.value / safeMaxValue;
-                              final color = _trendMetricColor(metric);
-                              final isLatest = index == bars.length - 1;
-                              return SizedBox(
-                                width: barWidth,
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 4),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        bar.tooltip,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: isLatest
-                                                  ? Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurface
-                                                  : Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                            ),
+                        primary: false,
+                        reverse: allTime,
+                        itemCount: points.length,
+                        itemExtent: barWidth,
+                        itemBuilder: (context, position) {
+                          final index =
+                              allTime ? points.length - 1 - position : position;
+                          final point = points[index];
+                          final ratio =
+                              _trendValueOf(point, metric) / safeMaxValue;
+                          final color = _trendMetricColor(metric);
+                          final isLatest = index == points.length - 1;
+                          return SizedBox(
+                            width: barWidth,
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    _trendTooltipOf(context, point, metric),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: isLatest
+                                              ? Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Expanded(
+                                    child: Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        6,
+                                        8,
+                                        6,
+                                        6,
                                       ),
-                                      const SizedBox(height: 8),
-                                      Expanded(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(18),
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Colors.white.withValues(
+                                              alpha: isLatest ? 0.12 : 0.08,
+                                            ),
+                                            Colors.white
+                                                .withValues(alpha: 0.04),
+                                          ],
+                                        ),
+                                        border: Border.all(
+                                          color: isLatest
+                                              ? color.withValues(alpha: 0.32)
+                                              : Colors.white.withValues(
+                                                  alpha: 0.10,
+                                                ),
+                                        ),
+                                      ),
+                                      child: Align(
+                                        alignment: Alignment.bottomCenter,
                                         child: Container(
                                           width: double.infinity,
-                                          padding: const EdgeInsets.fromLTRB(
-                                            6,
-                                            8,
-                                            6,
-                                            6,
-                                          ),
+                                          height:
+                                              24 + (usableBarHeight * ratio),
                                           decoration: BoxDecoration(
                                             borderRadius:
-                                                BorderRadius.circular(18),
+                                                BorderRadius.circular(14),
                                             gradient: LinearGradient(
                                               begin: Alignment.topCenter,
                                               end: Alignment.bottomCenter,
                                               colors: [
-                                                Colors.white.withValues(
-                                                  alpha: isLatest ? 0.12 : 0.08,
-                                                ),
-                                                Colors.white
-                                                    .withValues(alpha: 0.04),
+                                                color.withValues(alpha: 0.94),
+                                                color.withValues(alpha: 0.40),
                                               ],
                                             ),
                                             border: Border.all(
-                                              color: isLatest
-                                                  ? color.withValues(
-                                                      alpha: 0.32)
-                                                  : Colors.white.withValues(
-                                                      alpha: 0.10,
-                                                    ),
-                                            ),
-                                          ),
-                                          child: Align(
-                                            alignment: Alignment.bottomCenter,
-                                            child: Container(
-                                              width: double.infinity,
-                                              height: 24 +
-                                                  (usableBarHeight * ratio),
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(14),
-                                                gradient: LinearGradient(
-                                                  begin: Alignment.topCenter,
-                                                  end: Alignment.bottomCenter,
-                                                  colors: [
-                                                    color.withValues(
-                                                        alpha: 0.94),
-                                                    color.withValues(
-                                                        alpha: 0.40),
-                                                  ],
-                                                ),
-                                                border: Border.all(
-                                                  color:
-                                                      Colors.white.withValues(
-                                                    alpha: 0.12,
-                                                  ),
-                                                ),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: color.withValues(
-                                                      alpha: isLatest
-                                                          ? 0.34
-                                                          : 0.22,
-                                                    ),
-                                                    blurRadius:
-                                                        isLatest ? 18 : 12,
-                                                    offset: const Offset(0, 8),
-                                                  ),
-                                                ],
+                                              color: Colors.white.withValues(
+                                                alpha: 0.12,
                                               ),
                                             ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: color.withValues(
+                                                  alpha: isLatest ? 0.34 : 0.22,
+                                                ),
+                                                blurRadius: isLatest ? 18 : 12,
+                                                offset: const Offset(0, 8),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(height: 10),
-                                      Text(
-                                        bar.label,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: isLatest
-                                                  ? Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurface
-                                                  : Theme.of(context)
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                            ),
-                                      ),
-                                    ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            }),
-                          ),
-                        ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    point.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: isLatest
+                                              ? Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -1672,18 +1765,6 @@ class _TrendGraph extends StatelessWidget {
       ),
     );
   }
-}
-
-class _TrendBarData {
-  const _TrendBarData({
-    required this.label,
-    required this.value,
-    required this.tooltip,
-  });
-
-  final String label;
-  final int value;
-  final String tooltip;
 }
 
 class _TrendLensSummary {

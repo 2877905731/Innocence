@@ -87,8 +87,15 @@ class FocusSessionServiceTest {
         focusSessionMapper = mock(FocusSessionMapper.class);
         focusSessionService = new FocusSessionService(
                 focusSessionMapper,
-                mock(NotificationService.class)
+                mock(NotificationService.class), event -> {}
         );
+    }
+
+    @Test
+    void oldDeviceCannotPauseOrResumeTheNextTimer() {
+        when(focusSessionMapper.findCurrentSessionByUserId(7L)).thenReturn(activeRecord());
+        assertThrows(BusinessException.class, () -> focusSessionService.pauseSession(7L, 9999L));
+        assertThrows(BusinessException.class, () -> focusSessionService.resumeSession(7L, 9999L));
     }
 
     @Test

@@ -17,6 +17,10 @@ class MemoApi {
       'memos?pageNo=$pageNo&pageSize=$pageSize',
       headers: session.authHeaders,
     );
+    if (data is! List &&
+        (data is! Map<String, dynamic> || data['list'] is! List)) {
+      throw const ApiException('Invalid memo page.');
+    }
     return MemoOverview.fromJson(data);
   }
 
@@ -25,6 +29,11 @@ class MemoApi {
       'memos/widget-summary',
       headers: session.authHeaders,
     );
+    if (data is! Map<String, dynamic> ||
+        data['totalCount'] is! int ||
+        data['list'] is! List) {
+      throw const ApiException('Invalid memo summary.');
+    }
     return MemoOverview.fromJson(data);
   }
 

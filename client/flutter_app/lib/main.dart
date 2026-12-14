@@ -24,6 +24,7 @@ Future<void> main() async {
     localStorage: AuthLocalStorage(preferences),
     languageController: languageController,
     offlineStore: OfflineStore(),
+    enableHomeSync: !AppConfig.offlineOnlyBuild,
   );
 
   runApp(

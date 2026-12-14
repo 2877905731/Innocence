@@ -1,3 +1,7 @@
+import 'package:innocence_flutter/app/session_controller.dart'
+    show SessionPreviews;
+import 'package:innocence_flutter/core/local/summary_preview.dart';
+import 'summary_page.dart';
 import 'package:innocence_flutter/features/focus/presentation/widgets/start_focus_session_dialog.dart';
 import 'package:innocence_flutter/features/focus/application/pomodoro_controller.dart';
 import 'dart:async';
@@ -49,6 +53,7 @@ import 'package:innocence_flutter/features/settings/domain/models/setting_overvi
 import 'package:innocence_flutter/features/settings/domain/models/widget_setting.dart';
 import 'package:innocence_flutter/features/settings/presentation/pages/settings_page.dart';
 import 'package:innocence_flutter/features/stats/domain/models/stats_overview.dart';
+import 'package:innocence_flutter/features/stats/presentation/widgets/stats_range_picker.dart';
 import 'package:innocence_flutter/features/stats/presentation/pages/stats_page.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_overview.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_chat_overview.dart';
@@ -363,6 +368,7 @@ class _BadgeIcon extends StatelessWidget {
 class HomePage extends StatelessWidget {
   const HomePage({
     super.key,
+    this.previews,
     required this.appLanguage,
     required this.onChangeLanguage,
     required this.visualTheme,
@@ -447,6 +453,8 @@ class HomePage extends StatelessWidget {
     required this.onReportTeamChatMessage,
     required this.onLoadTeamWorkspaceSnapshot,
     required this.onSaveTodayPlan,
+    this.readTodayDraft,
+    this.saveTodayDraft,
     required this.onLoadPlanByDate,
     required this.weekPlanOverview,
     required this.monthPlanOverview,
@@ -481,6 +489,7 @@ class HomePage extends StatelessWidget {
     required this.isOfflineMode,
     required this.onRequireOnline,
     required this.isBusy,
+    this.isSavingPlan = false,
     required this.onClearBanner,
     this.bannerMessage,
     this.onOpenAssistant,
@@ -496,6 +505,7 @@ class HomePage extends StatelessWidget {
   }) onChangeLanguage;
   final AppVisualTheme visualTheme;
   final ValueChanged<AppVisualTheme> onChangeVisualTheme;
+  final SessionPreviews? previews;
   final UserProfile profile;
   final FocusSession focusSession;
   final ConfigureFocusPomodoro? onConfigureFocusPomodoro;
@@ -669,6 +679,8 @@ class HomePage extends StatelessWidget {
   }) onReportTeamChatMessage;
   final Future<TeamWorkspaceSnapshot?> Function() onLoadTeamWorkspaceSnapshot;
   final Future<bool> Function(TodayPlan plan) onSaveTodayPlan;
+  final Future<TodayPlan?> Function()? readTodayDraft;
+  final Future<bool> Function(TodayPlan)? saveTodayDraft;
   final Future<TodayPlan?> Function(String planDate) onLoadPlanByDate;
   final WeekPlanOverview weekPlanOverview;
   final MonthPlanOverview monthPlanOverview;
@@ -719,16 +731,60 @@ class HomePage extends StatelessWidget {
   final bool isOfflineMode;
   final ValueChanged<String> onRequireOnline;
   final bool isBusy;
+  final bool isSavingPlan;
   final String? bannerMessage;
   final VoidCallback onClearBanner;
 
   Future<void> _openEditor(BuildContext context) async {
+    TodayPlan? draft;
+    try {
+      draft = await readTodayDraft?.call();
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(_contextText(
+              context, '本机草稿读取失败。', 'Cannot read the local draft.'))));
+    }
+    if (!context.mounted) return;
+    var initial = todayPlan;
+    var recovered = false;
+    if (draft != null && draft.planDate == todayPlan.planDate) {
+      final changed = draft.dayRevision != todayPlan.dayRevision;
+      final restore = await showThemedDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: Text(
+                    _contextText(context, '恢复本机草稿？', 'Restore local draft?')),
+                content: Text(changed
+                    ? _contextText(context, '服务器上的计划已变化。恢复后请先核对，提交将替换当天的完整计划。',
+                        'The online plan changed. Review the draft before saving. Saving replaces the entire day.')
+                    : _contextText(context, '这份草稿只保存在本机，确认保存后才会同步。',
+                        'This draft stays on this device until you save the plan.')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: Text(_contextText(
+                          context, '查看当前计划', 'Open current plan'))),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child:
+                          Text(_contextText(context, '核对草稿', 'Review draft')))
+                ],
+              ));
+      if (!context.mounted || restore == null) return;
+      if (restore) {
+        initial = draft.copyWith(dayRevision: todayPlan.dayRevision);
+        recovered = true;
+      }
+    }
     await showThemedDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) {
         return TodayPlanEditorDialog(
-          initialPlan: todayPlan,
+          initialPlan: initial,
+          recoveredDraft: recovered,
+          onSaveLocal: saveTodayDraft,
           onSaveResult: onSaveTodayPlan,
           onSaveAsArchive: onSavePlanAsWeeklyTemplate,
         );
@@ -844,27 +900,42 @@ class HomePage extends StatelessWidget {
     );
   }
 
-  Future<void> _openStatsCenter(BuildContext context) async {
+  Future<void> _openSummary<T extends Object>(
+      BuildContext context,
+      String title,
+      SummaryKind kind,
+      Future<T?> Function() load,
+      Widget Function(T) content) async {
     final navigator = Navigator.of(context);
-    final latestOverview =
-        await onLoadStatsOverview(days: statsOverview.rangeDays);
-    if (!context.mounted) {
+    final cache = previews;
+    if (!isOfflineMode && cache != null) {
+      await navigator.push(MaterialPageRoute<void>(
+          builder: (_) => SummaryPage<T>(
+              title: title,
+              kind: kind,
+              previews: cache,
+              load: load,
+              content: content)));
       return;
     }
-    await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (context) {
-          return StatsPage(
-            profile: profile,
-            initialOverview: latestOverview ?? statsOverview,
-            onLoadStatsOverview: onLoadStatsOverview,
-            onDeleteFailureRecord: onDeleteCheckInFailureRecord,
-            onRemindTeammate: onRemindTeammate,
-          );
-        },
-      ),
-    );
+    final value = await load();
+    if (!context.mounted || value == null) return;
+    await navigator
+        .push(MaterialPageRoute<void>(builder: (_) => content(value)));
   }
+
+  Future<void> _openStatsCenter(BuildContext context) =>
+      _openSummary<StatsOverview>(
+          context,
+          _contextText(context, '统计中心', 'Statistics center'),
+          SummaryKind.stats(statsOverview.rangeDays),
+          () => onLoadStatsOverview(days: statsOverview.rangeDays),
+          (value) => StatsPage(
+              profile: profile,
+              initialOverview: value,
+              onLoadStatsOverview: onLoadStatsOverview,
+              onDeleteFailureRecord: onDeleteCheckInFailureRecord,
+              onRemindTeammate: onRemindTeammate));
 
   Future<void> _openNotificationCenter(BuildContext context) async {
     if (_blockOnlineOnlyFeature(
@@ -924,27 +995,19 @@ class HomePage extends StatelessWidget {
     );
   }
 
-  Future<void> _openMemoCenter(BuildContext context) async {
-    final navigator = Navigator.of(context);
-    final latestOverview = await onLoadMemoOverview();
-    if (!context.mounted) {
-      return;
-    }
-    await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (context) {
-          return MemoPage(
-            initialOverview: latestOverview ?? memoOverview,
-            onRefresh: onLoadMemoOverview,
-            onLoadDetail: onLoadMemoDetail,
-            onCreateMemo: onCreateMemo,
-            onUpdateMemo: onUpdateMemo,
-            onDeleteMemo: onDeleteMemo,
-          );
-        },
-      ),
-    );
-  }
+  Future<void> _openMemoCenter(BuildContext context) =>
+      _openSummary<MemoOverview>(
+          context,
+          _contextText(context, '备忘录', 'Memos'),
+          SummaryKind.memos,
+          onLoadMemoOverview,
+          (value) => MemoPage(
+              initialOverview: value,
+              onRefresh: onLoadMemoOverview,
+              onLoadDetail: onLoadMemoDetail,
+              onCreateMemo: onCreateMemo,
+              onUpdateMemo: onUpdateMemo,
+              onDeleteMemo: onDeleteMemo));
 
   Future<void> _openSettingsCenter(BuildContext context) async {
     final navigator = Navigator.of(context);
@@ -1009,36 +1072,28 @@ class HomePage extends StatelessWidget {
     )) {
       return;
     }
-    final snapshot = await onLoadTeamWorkspaceSnapshot();
-    if (!context.mounted) {
-      return;
-    }
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (context) {
-          final nextTeamOverview = snapshot?.teamOverview ?? teamOverview;
-          final nextFriendOverview = snapshot?.friendOverview ?? friendOverview;
-          final nextTeamChatOverview =
-              snapshot?.teamChatOverview ?? teamChatOverview;
-          return _TeamWorkspacePage(
-            profile: profile,
-            teamOverview: nextTeamOverview,
-            friendOverview: nextFriendOverview,
-            teamChatOverview: nextTeamChatOverview,
-            initialBannerMessage: snapshot?.bannerMessage ?? bannerMessage,
-            isBusy: isBusy,
-            onCreateTeam: onCreateTeam,
-            onJoinTeam: onJoinTeam,
-            onInviteMember: onInviteTeamMember,
-            onRemoveMember: onRemoveTeamMember,
-            onDissolveTeam: onDissolveTeam,
-            onLoadTeamChatMessages: onLoadTeamChatMessages,
-            onSendTeamChatMessage: onSendTeamChatMessage,
-            onMarkTeamChatRead: onMarkTeamChatRead,
-            onReportTeamChatMessage: onReportTeamChatMessage,
-            onRefreshWorkspace: onLoadTeamWorkspaceSnapshot,
-          );
-        },
+    await _openSummary<TeamWorkspaceSnapshot>(
+      context,
+      _contextText(context, '团队中心', 'Team center'),
+      SummaryKind.team,
+      onLoadTeamWorkspaceSnapshot,
+      (snapshot) => _TeamWorkspacePage(
+        profile: profile,
+        teamOverview: snapshot.teamOverview,
+        friendOverview: snapshot.friendOverview,
+        teamChatOverview: snapshot.teamChatOverview,
+        initialBannerMessage: snapshot.bannerMessage,
+        isBusy: isBusy,
+        onCreateTeam: onCreateTeam,
+        onJoinTeam: onJoinTeam,
+        onInviteMember: onInviteTeamMember,
+        onRemoveMember: onRemoveTeamMember,
+        onDissolveTeam: onDissolveTeam,
+        onLoadTeamChatMessages: onLoadTeamChatMessages,
+        onSendTeamChatMessage: onSendTeamChatMessage,
+        onMarkTeamChatRead: onMarkTeamChatRead,
+        onReportTeamChatMessage: onReportTeamChatMessage,
+        onRefreshWorkspace: onLoadTeamWorkspaceSnapshot,
       ),
     );
   }
@@ -1065,6 +1120,7 @@ class HomePage extends StatelessWidget {
         notificationOverview: notificationOverview,
         isOfflineMode: isOfflineMode,
         isBusy: isBusy,
+        isSavingPlan: isSavingPlan,
         bannerMessage: bannerMessage,
         onClearBanner: onClearBanner,
         onRefresh: onRefresh,
@@ -1102,6 +1158,7 @@ class HomePage extends StatelessWidget {
 
     if (AppConfig.capabilities.usesPcLayout) {
       return AdaptiveDesktopHome(
+        onStatsRangeChanged: (days) => onLoadStatsOverview(days: days),
         onConfigureFocusPomodoro: onConfigureFocusPomodoro,
         pomodoroController: pomodoroController,
         assistantNavigation: assistantNavigation,
@@ -1122,6 +1179,7 @@ class HomePage extends StatelessWidget {
         weeklyTemplates: weeklyTemplates,
         isOfflineMode: isOfflineMode,
         isBusy: isBusy,
+        isSavingPlan: isSavingPlan,
         bannerMessage: bannerMessage,
         onClearBanner: onClearBanner,
         onRefresh: onRefresh,
@@ -1445,7 +1503,7 @@ class HomePage extends StatelessWidget {
                       lightStyle: true,
                       child: _CheckInCard(
                         checkInStatus: checkInStatus,
-                        isBusy: isBusy,
+                        isBusy: isBusy || isSavingPlan,
                         onSubmit: onSubmitCheckIn,
                       ),
                     ),
@@ -1468,7 +1526,8 @@ class HomePage extends StatelessWidget {
                         plan: todayPlan,
                         weekPlanOverview: weekPlanOverview,
                         weeklyTemplates: weeklyTemplates,
-                        isBusy: isBusy,
+                        isBusy: isBusy || isSavingPlan,
+                        toggleBusy: isBusy,
                         onEdit: () => _openEditor(context),
                         onOpenPlanDate: (planDate) =>
                             _openEditorForDate(context, planDate),
@@ -3426,7 +3485,10 @@ class _TrendSummaryCardState extends State<_TrendSummaryCard> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final points = widget.statsOverview.trend;
+    final trend = widget.statsOverview.trend;
+    final points = widget.statsOverview.isAllTime && trend.length > 7
+        ? trend.sublist(trend.length - 7)
+        : trend;
 
     return InkWell(
       borderRadius: BorderRadius.circular(24),
@@ -3450,8 +3512,12 @@ class _TrendSummaryCardState extends State<_TrendSummaryCard> {
                   Text(
                     _contextText(
                       context,
-                      '支持在近 7 天和近 30 天之间切换，并复用同一张趋势图作为统计中心入口。',
-                      'Switch between the last 7 days and 30 days, and reuse the same chart source for the future statistics center.',
+                      widget.statsOverview.isAllTime
+                          ? '汇总全部历史，图表预览最近 7 个有记录的日期。'
+                          : '切换统计范围，打开统计中心查看每日详情。',
+                      widget.statsOverview.isAllTime
+                          ? 'All-time totals with a preview of the last 7 recorded days.'
+                          : 'Select a range or open statistics for daily details.',
                     ),
                     style: textTheme.bodyLarge,
                   ),
@@ -3466,29 +3532,9 @@ class _TrendSummaryCardState extends State<_TrendSummaryCard> {
                   ),
                 ],
               ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text(_contextText(context, '近 7 天', '7 days')),
-                    selected: widget.statsOverview.rangeDays == 7,
-                    onSelected: widget.isBusy
-                        ? null
-                        : (_) async {
-                            await widget.onRangeChanged(7);
-                          },
-                  ),
-                  ChoiceChip(
-                    label: Text(_contextText(context, '近 30 天', '30 days')),
-                    selected: widget.statsOverview.rangeDays == 30,
-                    onSelected: widget.isBusy
-                        ? null
-                        : (_) async {
-                            await widget.onRangeChanged(30);
-                          },
-                  ),
-                ],
+              StatsRangePicker(
+                days: widget.statsOverview.rangeDays,
+                onChanged: widget.isBusy ? null : widget.onRangeChanged,
               ),
             ],
           ),

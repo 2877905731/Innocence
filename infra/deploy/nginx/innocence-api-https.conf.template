@@ -33,6 +33,20 @@ server {
         proxy_read_timeout 30s;
     }
 
+    # Home sync uses a device-scoped bearer token during the handshake.
+    location = /ws/app {
+        limit_req zone=innocence_api burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 90s;
+    }
+
     location /api/app/v1/ {
         limit_req zone=innocence_api burst=30 nodelay;
         limit_req_status 429;

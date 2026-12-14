@@ -82,6 +82,8 @@ def main() -> None:
     schema = backend / "src" / "main" / "resources" / "schema.sql"
     (bundle / "database").mkdir(exist_ok=True)
     shutil.copyfile(schema, bundle / "database" / "schema.sql")
+    for migration in ("20261213-daily-completion.sql", "20261213-timer-stats-index.sql"):
+        shutil.copyfile(schema.parent / "migrations" / migration, bundle / "database" / migration)
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True,
                             capture_output=True, text=True).stdout.strip()
     manifest = {

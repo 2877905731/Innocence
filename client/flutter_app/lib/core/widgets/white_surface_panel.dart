@@ -18,17 +18,17 @@ class WhiteSurfacePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(radius);
+    final content = Padding(padding: padding, child: child);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: borderRadius,
+        borderRadius: radius == 0 ? null : borderRadius,
         color: Colors.white,
         border: Border.all(
             color: hovered ? const Color(0xFF9B9B9B) : const Color(0xFFD6D6D6)),
       ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: Padding(padding: padding, child: child),
-      ),
+      child: radius == 0
+          ? ClipRect(child: content)
+          : ClipRRect(borderRadius: borderRadius, child: content),
     );
   }
 }

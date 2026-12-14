@@ -21,6 +21,8 @@ import 'package:innocence_flutter/features/team/domain/models/team_overview.dart
 Widget desktopSloganFixture(AppVisualTheme theme, AppLanguage language,
         {FocusSession? focusSession,
         TodayPlan? todayPlan,
+        bool isSavingPlan = false,
+        Future<void> Function(int, bool)? onToggle,
         double textScale = 1,
         String? fontFamily}) =>
     MaterialApp(
@@ -59,6 +61,7 @@ Widget desktopSloganFixture(AppVisualTheme theme, AppLanguage language,
           weeklyTemplates: const [],
           isOfflineMode: true,
           isBusy: false,
+          isSavingPlan: isSavingPlan,
           onClearBanner: () {},
           onRefresh: () async {},
           onOpenStats: () async {},
@@ -72,7 +75,7 @@ Widget desktopSloganFixture(AppVisualTheme theme, AppLanguage language,
           onToggleFocus: () async {},
           onSubmitCheckIn: () async {},
           onEditTodayPlan: () async {},
-          onToggleTodayPlanItem: (_, __) async {},
+          onToggleTodayPlanItem: onToggle ?? (_, __) async {},
           onOpenPlanDate: (_) async {},
           onLoadMonthOverview: (_) async {},
           onPreviousMonth: () async {},
@@ -93,6 +96,32 @@ Widget desktopSloganFixture(AppVisualTheme theme, AppLanguage language,
     );
 
 void main() {
+  testWidgets('a pending plan save keeps task checkboxes interactive',
+      (tester) async {
+    tester.view.physicalSize = const Size(1360, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final toggles = <bool>[];
+    final plan = TodayPlan.fromJson(const {
+      'planDate': '2026-12-13',
+      'items': [
+        {'id': 7, 'title': 'Study', 'completed': true, 'plannedMinutes': 30}
+      ]
+    });
+    await tester.pumpWidget(desktopSloganFixture(
+        AppVisualTheme.minimalism, AppLanguage.values.first,
+        todayPlan: plan,
+        isSavingPlan: true,
+        onToggle: (i, value) async => toggles.add(value)));
+    await tester.pump(const Duration(milliseconds: 350));
+    final checkbox = find.byType(Checkbox).first;
+    await tester.ensureVisible(checkbox);
+    await tester.pumpAndSettle();
+    await tester.tap(checkbox);
+    await tester.pump();
+    expect(toggles, [false]);
+  });
   for (final size in [const Size(460, 700), const Size(1360, 900)]) {
     testWidgets('desktop daily slogan stays visible during focus at $size',
         (tester) async {

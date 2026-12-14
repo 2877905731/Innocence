@@ -2,6 +2,7 @@ package com.innocence.server.modules.plan.mapper;
 
 import com.innocence.server.modules.plan.domain.DailyPlan;
 import com.innocence.server.modules.plan.domain.DailyPlanItem;
+import com.innocence.server.modules.plan.domain.CompletionReceipt;
 import com.innocence.server.modules.plan.domain.WeeklyPlanTemplate;
 import com.innocence.server.modules.plan.domain.WeeklyPlanTemplateItem;
 import com.innocence.server.modules.plan.domain.AnnualPlanSegment;
@@ -18,6 +19,34 @@ import java.util.List;
 
 @Mapper
 public interface StudyPlanMapper {
+    @Select("""
+            SELECT operation_id, plan_date, item_id, completed, base_revision, previous_id,
+                   outcome, applied_revision, update_time
+            FROM daily_completion_operation WHERE user_id=#{userId} AND operation_id=#{operationId}
+            """)
+    CompletionReceipt completionReceipt(@Param("userId") Long userId, @Param("operationId") String operationId);
+
+    @Select("""
+            SELECT MAX(applied_revision) FROM daily_completion_operation
+            WHERE user_id=#{userId} AND item_id=#{itemId} AND outcome='applied'
+            """)
+    Long lastCompletionRevision(@Param("userId") Long userId, @Param("itemId") Long itemId);
+
+    @Insert("""
+            INSERT INTO daily_completion_operation
+              (user_id,operation_id,plan_date,item_id,completed,base_revision,previous_id,outcome,applied_revision,update_time)
+            VALUES (#{userId},#{r.operationId},#{r.planDate},#{r.itemId},#{r.completed},#{r.baseRevision},
+                    #{r.previousId},#{r.outcome},#{r.appliedRevision},#{r.updateTime})
+            """)
+    void insertCompletionReceipt(@Param("userId") Long userId, @Param("r") CompletionReceipt receipt);
+
+    @Update("""
+            UPDATE daily_plan_item SET status=#{status}
+            WHERE user_id=#{userId} AND plan_id=#{planId} AND id=#{itemId}
+            """)
+    int setItemCompletion(@Param("userId") Long userId, @Param("planId") Long planId,
+                          @Param("itemId") Long itemId, @Param("status") int status);
+
     @Update("UPDATE daily_plan_item SET sort_order=#{sortOrder} WHERE user_id=#{userId} AND plan_id=#{planId} AND id=#{itemId}")
     void reorderDailyItem(@Param("userId") Long owner, @Param("planId") Long plan,
                          @Param("itemId") Long item, @Param("sortOrder") int sort);
@@ -78,6 +107,8 @@ public interface StudyPlanMapper {
 
     WeeklyPlanTemplate findWeeklyTemplateByIdAndUserId(@Param("templateId") Long templateId, @Param("userId") Long userId);
 
+    List<WeeklyPlanTemplateItem> findTemplateItemsByUserId(@Param("userId") Long userId);
+
     List<WeeklyPlanTemplateItem> findWeeklyTemplateItemsByTemplateId(@Param("templateId") Long templateId);
 
     void insertWeeklyPlanTemplate(WeeklyPlanTemplate template);
@@ -113,6 +144,9 @@ public interface StudyPlanMapper {
             @Param("segmentId") Long segmentId,
             @Param("userId") Long userId
     );
+
+    List<AnnualPlanSubtask> findAnnualSubtasksByUserIdAndYear(
+            @Param("userId") Long userId, @Param("year") int year);
 
     List<AnnualPlanSubtask> findAnnualPlanSubtasksBySegmentId(
             @Param("segmentId") Long segmentId,

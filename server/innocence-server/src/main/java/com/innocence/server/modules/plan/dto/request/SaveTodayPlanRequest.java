@@ -10,6 +10,11 @@ public class SaveTodayPlanRequest {
 
     private LocalDate planDate;
     private String planName;
+    @jakarta.validation.constraints.PositiveOrZero
+    private Long baseRevision;
+
+    public Long getBaseRevision() { return baseRevision; }
+    public void setBaseRevision(Long baseRevision) { this.baseRevision = baseRevision; }
 
     @Valid
     private List<TodayPlanItemRequest> items = new ArrayList<>();

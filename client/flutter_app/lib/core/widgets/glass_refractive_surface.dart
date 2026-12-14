@@ -1,11 +1,13 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:innocence_flutter/core/config/app_config.dart';
 
 /// One background texture per canvas, shared by all its glass surfaces. It
 /// contains only the decorative lights, never text or account content.
 class GlassLightScene extends ChangeNotifier {
   final canvasKey = GlobalKey();
+  final panelShadow = GlassPanelShadow();
   ui.Image? image;
   Size size = Size.zero;
 
@@ -22,6 +24,7 @@ class GlassLightScene extends ChangeNotifier {
 
   @override
   void dispose() {
+    panelShadow.clear();
     final previous = image;
     image = null;
     if (previous != null) {
@@ -29,6 +32,65 @@ class GlassLightScene extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+/// The shadow has fixed corners and straight edges. A single nine-patch keeps
+/// scrolling cards from applying a new blur mask to every visible rectangle.
+class GlassPanelShadow extends CustomPainter {
+  static const radius = 15.0;
+  static const shadow = BoxShadow(
+    color: Color(0x16000000),
+    blurRadius: 30,
+    offset: Offset(0, 10),
+  );
+  static const _corner = 64.0;
+  static const _shape = 2 * _corner + 2;
+  static final _margin = (shadow.blurSigma * 3).ceilToDouble();
+  ui.Image? _image;
+
+  ui.Image _createImage() {
+    final recorder = ui.PictureRecorder();
+    final rect = Rect.fromLTWH(_margin, _margin, _shape, _shape);
+    Canvas(recorder).drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(radius)),
+      shadow.toPaint(),
+    );
+    final picture = recorder.endRecording();
+    final pixels = (_shape + 2 * _margin).toInt();
+    try {
+      return picture.toImageSync(pixels, pixels);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = shadow.offset & size;
+    if (size.shortestSide < 2 * _corner) {
+      // Do not squash overlapping corners on short tiles.
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(radius)),
+        shadow.toPaint(),
+      );
+      return;
+    }
+    final edge = _margin + _corner;
+    canvas.drawImageNine(
+      _image ??= _createImage(),
+      Rect.fromLTWH(edge, edge, 2, 2),
+      rect.inflate(_margin),
+      Paint()..filterQuality = FilterQuality.low,
+    );
+  }
+
+  void clear() {
+    _image?.dispose();
+    _image = null;
+  }
+
+  @override
+  bool shouldRepaint(GlassPanelShadow oldDelegate) => oldDelegate != this;
 }
 
 class GlassLightSceneScope extends InheritedWidget {
@@ -119,7 +181,11 @@ class _GlassRefractiveSurfaceState extends State<GlassRefractiveSurface> {
                   radius: widget.radius,
                   strength: widget.strength,
                 ),
-          child: widget.child,
+          // Only the refraction tracks each light frame. Keep the boundary
+          // inside the painter so scrolling still updates its canvas origin.
+          child: AppConfig.capabilities.isAndroidPhone
+              ? RepaintBoundary(child: widget.child)
+              : widget.child,
         ),
       ),
     );
@@ -164,7 +230,8 @@ class _RefractionPainter extends CustomPainter {
       origin.dx,
       origin.dy,
       radius,
-      strength
+      strength,
+      AppConfig.capabilities.isAndroidPhone ? 1.0 : 0.0,
     ];
     for (var index = 0; index < uniforms.length; index++) {
       shader.setFloat(index, uniforms[index]);

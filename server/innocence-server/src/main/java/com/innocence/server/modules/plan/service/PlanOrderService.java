@@ -32,7 +32,7 @@ public class PlanOrderService {
                 var existing = mapper.findDailyPlanItemsByPlanId(plan.getId());
                 sameIds(ids, existing.stream().map(item -> item.getId()).toList());
                 for (int i = 0; i < ids.size(); i++) mapper.reorderDailyItem(owner, plan.getId(), ids.get(i), i);
-                mapper.advanceDayRevision(owner, request.planDate());
+                plans.advanceDay(owner, request.planDate());
             }
             case "annual" -> {
                 if (request.year() == null) invalid();

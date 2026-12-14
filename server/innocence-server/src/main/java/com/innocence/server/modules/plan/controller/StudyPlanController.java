@@ -6,6 +6,8 @@ import com.innocence.server.modules.plan.dto.request.ApplyWeeklyTemplateRequest;
 import com.innocence.server.modules.plan.dto.request.ApplyDayTemplateBatchRequest;
 import com.innocence.server.modules.plan.dto.request.SaveAnnualPlanSegmentRequest;
 import com.innocence.server.modules.plan.dto.request.SaveTodayPlanRequest;
+import com.innocence.server.modules.plan.dto.request.CompletePlanItemRequest;
+import com.innocence.server.modules.plan.dto.response.CompletePlanItemResponse;
 import com.innocence.server.modules.plan.dto.request.SaveWeeklyTemplateRequest;
 import com.innocence.server.modules.plan.dto.response.WeekPlanOverviewResponse;
 import com.innocence.server.modules.plan.dto.response.TodayPlanResponse;
@@ -60,6 +62,12 @@ public class StudyPlanController {
     @PutMapping("/today")
     public ApiResponse<TodayPlanResponse> saveTodayPlan(@Valid @RequestBody SaveTodayPlanRequest request) {
         return ApiResponse.success(studyPlanService.saveTodayPlan(currentUserId(), request));
+    }
+
+    @PutMapping("/today/items/{itemId}/completion")
+    public ApiResponse<CompletePlanItemResponse> completeItem(
+            @PathVariable("itemId") Long itemId, @Valid @RequestBody CompletePlanItemRequest request) {
+        return ApiResponse.success(studyPlanService.completeItem(currentUserId(), itemId, request));
     }
 
     @GetMapping("/month")

@@ -47,6 +47,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Password login'), findsOneWidget);
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    await sessionController.logout();
+    await tester.pump();
+    expect(tester.widget<MaterialApp>(find.byType(MaterialApp)), same(app));
     expect(find.text('Password'), findsWidgets);
     expect(find.text('Forgot password?'), findsOneWidget);
     expect(

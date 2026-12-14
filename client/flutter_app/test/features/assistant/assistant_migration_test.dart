@@ -51,7 +51,10 @@ void main() {
       expect(plan.items.single.actualMinutes, 55);
       expect(plan.dayRevision, 0);
       final db = await databaseFactoryFfi.openDatabase(path);
-      expect(await db.getVersion(), 9);
+      expect(await db.getVersion(), 12);
+      expect(await db.query('online_summary'), isEmpty);
+      expect(await db.query('online_daily_snapshot'), isEmpty);
+      expect(await db.query('online_plan_completion'), isEmpty);
     } finally {
       await store.close();
       expect(dir.absolute.path, startsWith(Directory.systemTemp.absolute.path));

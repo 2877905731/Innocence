@@ -317,6 +317,14 @@ admin_web_contract:
 
 `focus/session/start` 新增可选 `durationMinutes:1..1440`，存在时从服务器接收时刻起算，旧 `endTime` 请求保持兼容。新增认证 `POST focus/session/pomodoro-study`，只取登录身份，按用户+设备随机计时ID/轮次/日期幂等写 finished 学习记录；`studySeconds`、`creditedSeconds` 与整轮完成数严格校验，重复/旧快照不重复累计。同步导入新增 `pomodoro_study/upsert`，仍需原目标账号预览确认。详细字段与迁移见 [计时阶段与学习入账](development/计时阶段与学习入账.md)。0148为本机构建证据；0150已备份/迁移/部署并在合成账号验证幂等入账，实际发行范围以 RESUME 为准。
 
+## 2026-12-13 日任务单项完成状态
+
+本机新增认证 `PUT /api/app/v1/plans/today/items/{itemId}/completion`，保留原整日接口。字段、版本、重放、错误和同步边界见 [今日任务增量勾选](development/今日任务增量勾选.md)。
+
+## 2026-12-13 首页、专注与实时变更
+
+同账号变更通知 `/ws/app`、暂停及继续专注的可选会话编号、整日保存的可选基础版本和本机草稿边界见 [首页缓存与跨端刷新](development/首页缓存与跨端刷新.md)。
+
 # 契约清单说明
 
 0149助手年度新建/编辑继续使用原 `POST /api/app/v1/plans/annual-segments` 与 `PUT /api/app/v1/plans/annual-segments/{segmentId}`，不新增年度写权限。新建在线id留空，clientEntityId按账号幂等；编辑保持进度和现有子任务。工具失败保留errorCode/message/requestId/source及可用HTTP状态，多对话集合为本机owner分区的ChatWorkspace v2，不新增聊天云接口。字段/迁移与120项后端、267项客户端等验收边界见 [助手年度任务修复与多对话](development/助手年度任务修复与多对话.md) 和 RESUME。
@@ -326,3 +334,11 @@ admin_web_contract:
 - 完整接口清单（前台 14 组 + 后台 6 组 + WebSocket 事件表）以**草案文档为准**
 - 本文件登记「实现后回放核对」的核验点，避免草案与代码漂移
 - 数据库契约以 `docs/planning/Innocence-数据库表结构草案.md` 为准（第一批 42 表 + 第二批 13 表）
+
+第四阶段沿用统计、团队、备忘录及计划的 REST 返回结构。日模板和年度子项按用户批量读取，统计趋势只读取曲线需要的数据。SQLite v12 的字段白名单、隔离与失效规则见 [首页缓存与跨端刷新](development/首页缓存与跨端刷新.md#第四阶段的只读预览)。
+
+### 2026-12-14 三端总统计
+
+沿用现有登录头、当前用户上下文、只读 GET、统一 JSON 响应和错误处理。无请求体，不接受用户编号切换归属。扩展 `/api/app/v1/stats/overview?days=0` 和 `/api/app/v1/stats/trend?rangeType=all`。省略参数仍为近 7 天，保留 7、30 和 7d、30d，其他值仍拒绝。概览返回整数 `rangeDays=0` 明确表示总统计。旧服务拒绝或错误回退范围时客户端保留上一次成功视图并提示，不以短期统计冒充总统计。部署时先更新后端。
+
+总统计截至业务日当天，包含登录用户任意早期的已结束计时、有任务的计划、签到成功和失败记录。排除未来日期。保留原有效时间、每日分钟换算、去重及成功率口径，完成率按任务合计计算。按日期升序返回有记录的日期并使用 yyyy-MM-dd 标签，包含只有失败记录的日期。总统计日均值的分母为有记录的天数。空历史个人数值为零，趋势和失败记录为空数组。失败明细仍按时间倒序，队友栏沿用当前有效成员权限和当日语义。7 和 30 天仍补齐无记录日期。客户端分批显示明细，不改变汇总范围。三种预览分区和离线日期口径见[首页缓存与跨端刷新](development/首页缓存与跨端刷新.md)。

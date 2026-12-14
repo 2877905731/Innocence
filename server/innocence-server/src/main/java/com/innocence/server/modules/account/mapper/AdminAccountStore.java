@@ -10,7 +10,7 @@ public class AdminAccountStore {
     private final JdbcTemplate jdbc;
     // Static schema allowlist; neither table names nor SQL predicates come from requests.
     private static final List<String> OWNED_TABLES = List.of(
-            "user_session", "sync_import_operation", "assistant_document", "daily_plan_revision",
+            "user_session", "sync_import_operation", "assistant_document", "daily_completion_operation", "daily_plan_revision",
             "annual_plan_segment_subtask", "annual_plan_segment", "weekly_plan_template_item",
             "weekly_plan_template", "daily_plan_item", "daily_plan", "study_timer_record",
             "memo_record", "check_in_record", "check_in_summary", "check_in_fail_record",

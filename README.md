@@ -25,13 +25,13 @@ Innocence 当前以 Flutter + Spring Boot 为主线，覆盖 Windows 桌面端�
 
 | 平台 | 下载 | 范围 |
 |---|---|---|
-| Windows x64 · v1.3.5 | [安装器](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-setup.exe) · [便携 ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-windows-x64-portable.zip) | 联网版，安装器尚未代码签名 |
-| Android 7.0+ · v1.3.5 | [联网 APK](https://github.com/2877905731/Innocence/releases/download/v1.3.5/Innocence-v1.3.5-android-online.apk) | 自定义计时、手动番茄学习入账、多对话与新字标；原发行证书 |
-| 鸿蒙平板联网版 · v1.3.7 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.7-harmonyos.1) | 未签名 AOT，需自己的设备 Profile／签名及 DevEco/HDC |
+| Windows x64 · v1.3.8 | [安装器](https://github.com/2877905731/Innocence/releases/download/v1.3.8/Innocence-v1.3.8-windows-x64-setup.exe) · [便携 ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.8/Innocence-v1.3.8-windows-x64-portable.zip) | 联网版，安装器尚未代码签名 |
+| Android 7.0+ · v1.3.8 | [联网 APK](https://github.com/2877905731/Innocence/releases/download/v1.3.8/Innocence-v1.3.8-android-online.apk) | 总统计、每日拆解收展和年计划进度调整，沿用原发行证书 |
+| 鸿蒙平板联网版 · v1.3.8 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.8-harmonyos.1) | 未签名 AOT，需自己的设备 Profile／签名及 DevEco/HDC |
 
-[Android v1.3.5 发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.5/SHA256SUMS.txt) · [Windows v1.3.5](https://github.com/2877905731/Innocence/releases/tag/v1.3.5) · [历史离线版](https://github.com/2877905731/Innocence/releases/tag/v1.2.6) · [更新日志](CHANGELOG.md)
+[Android v1.3.8 发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.8) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.8/SHA256SUMS.txt) · [Windows v1.3.8](https://github.com/2877905731/Innocence/releases/tag/v1.3.8) · [历史离线版](https://github.com/2877905731/Innocence/releases/tag/v1.2.6) · [更新日志](CHANGELOG.md)
 
-v1.3.5 支持手动调整今日任务、年度任务及子任务的顺序。在线账号可在「设置 → 关于与维护 → 软件更新」检查更新。1.3.3 及以前的版本需先手动覆盖升级。
+v1.3.8 新增总统计，每日拆解默认收起，可展开逐页查看。在线账号可在「设置 → 关于与维护 → 软件更新」检查更新。1.3.3 及以前的版本需先手动覆盖升级。
 
 首次进入可登录服务器邮箱账号或选择本机模式。本机资料保存在设备，卸载／清除数据会丢失；此前开发Debug APK与正式版签名不同，不能直接覆盖。真实HTTPS登录/导入/跨用户拒绝和三类会话已核对，实体手机/OEM/Vulkan及长期容量矩阵继续待验。
 
@@ -44,7 +44,7 @@ v1.3.5 支持手动调整今日任务、年度任务及子任务的顺序。在�
 - 已具备认证、资料、设置、备忘录、统计、通知、好友和团队等主要交互骨架。
 - 后端业务数据按当前登录用户隔离。
 - Windows 聊天助手支持填地址与 Key 获取模型、选择连接及经确认的本机工具操作；真实供应商与完整设备矩阵继续验收。
-- 鸿蒙平板的专注与番茄实况窗可直接查看剩余时间、暂停、继续和结束，绑定番茄与总专注同步。公开 HAP 需在电脑签名后安装。[发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.7-harmonyos.1)
+- 鸿蒙平板的专注与番茄实况窗可直接查看剩余时间、暂停、继续和结束，绑定番茄与总专注同步。公开 HAP 需在电脑签名后安装。[发布说明](https://github.com/2877905731/Innocence/releases/tag/v1.3.8-harmonyos.1)
 
 ## 仓库结构
 

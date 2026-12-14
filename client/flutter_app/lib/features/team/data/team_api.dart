@@ -15,7 +15,11 @@ class TeamApi {
       'team/current',
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        !const [true, false, 0, 1].contains(data['inTeam']) ||
+        ((data['inTeam'] == true || data['inTeam'] == 1) &&
+            ((int.tryParse(data['teamId'].toString()) ?? 0) <= 0 ||
+                data['members'] is! List))) {
       throw const ApiException('Failed to load the current team.');
     }
     return TeamOverview.fromJson(data);

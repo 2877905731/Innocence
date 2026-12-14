@@ -47,7 +47,6 @@ public interface TeamMapper {
     );
 
     List<TeammateStatsRow> findActiveTeammateStats(
-            @Param("teamId") Long teamId,
             @Param("currentUserId") Long currentUserId,
             @Param("planDate") LocalDate planDate,
             @Param("rangeStart") LocalDateTime rangeStart,

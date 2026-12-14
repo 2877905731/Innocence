@@ -1,4 +1,8 @@
 class StatsOverview {
+  /// Zero selects all recorded dates through today, without filling gaps.
+  static const allTime = 0;
+  static const ranges = [7, 30, allTime];
+
   const StatsOverview({
     required this.rangeDays,
     required this.activePlanDays,
@@ -14,6 +18,7 @@ class StatsOverview {
   });
 
   final int rangeDays;
+  bool get isAllTime => rangeDays == allTime;
   final int activePlanDays;
   final int totalStudyDurationMinutes;
   final int totalPomodoroCompleted;
@@ -68,6 +73,16 @@ class StatsOverview {
           .toList(),
     );
   }
+
+  StatsOverview withoutTeammates() => teammates.isEmpty ? this : StatsOverview(
+      rangeDays: rangeDays, activePlanDays: activePlanDays,
+      totalStudyDurationMinutes: totalStudyDurationMinutes,
+      totalPomodoroCompleted: totalPomodoroCompleted,
+      totalCheckInDays: totalCheckInDays,
+      totalFailedCheckInAttempts: totalFailedCheckInAttempts,
+      planCompletionRate: planCompletionRate,
+      checkInSuccessRate: checkInSuccessRate,
+      trend: trend, failures: failures, teammates: const []);
 
   String get totalStudyDurationLabel => _formatMinutes(totalStudyDurationMinutes);
 

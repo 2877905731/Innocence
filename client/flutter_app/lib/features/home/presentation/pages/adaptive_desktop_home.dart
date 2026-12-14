@@ -1,3 +1,4 @@
+import 'package:innocence_flutter/core/widgets/focus_clock_scope.dart';
 import 'package:innocence_flutter/features/focus/application/pomodoro_controller.dart';
 import 'dart:async';
 import 'dart:math';
@@ -36,6 +37,7 @@ import 'package:innocence_flutter/features/plans/domain/models/annual_plan_overv
 import 'package:innocence_flutter/features/plans/domain/models/weekly_plan_template.dart';
 import 'package:innocence_flutter/features/plans/presentation/widgets/today_plan_editor_dialog.dart';
 import 'package:innocence_flutter/features/stats/domain/models/stats_overview.dart';
+import 'package:innocence_flutter/features/stats/presentation/widgets/stats_range_picker.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_chat_overview.dart';
 import 'package:innocence_flutter/features/team/domain/models/team_overview.dart';
 
@@ -59,9 +61,11 @@ class AdaptiveDesktopHome extends StatefulWidget {
     required this.weeklyTemplates,
     required this.isOfflineMode,
     required this.isBusy,
+    this.isSavingPlan = false,
     required this.onClearBanner,
     required this.onRefresh,
     required this.onOpenStats,
+    this.onStatsRangeChanged,
     required this.onOpenNotifications,
     required this.onOpenFriends,
     this.onOpenAssistant,
@@ -115,10 +119,12 @@ class AdaptiveDesktopHome extends StatefulWidget {
   final List<WeeklyPlanTemplate> weeklyTemplates;
   final bool isOfflineMode;
   final bool isBusy;
+  final bool isSavingPlan;
   final String? bannerMessage;
   final VoidCallback onClearBanner;
   final Future<void> Function() onRefresh;
   final Future<void> Function() onOpenStats;
+  final ValueChanged<int>? onStatsRangeChanged;
   final Future<void> Function() onOpenNotifications;
   final Future<void> Function() onOpenFriends;
   final Future<void> Function()? onOpenAssistant;
@@ -174,6 +180,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
   ];
 
   String _selectedDestinationId = 'home';
+  final _visited = <String>{};
   String _windowMode = 'canvas';
   _PlanHorizon _planHorizon = _PlanHorizon.day;
   bool _showAnnualMonthInDay = false;
@@ -587,7 +594,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
       return DesktopPresentationLayout(
         surface: DesktopWindowSurface.orb,
         builder: (context, spec) => _FocusOrb(
-          session: widget.focusSession,
+          session: FocusClockScope.watch(context, widget.focusSession),
           visualTheme: widget.visualTheme,
           isBusy: widget.isBusy,
           onRestore: _restoreCanvas,
@@ -613,20 +620,37 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
           ? () => unawaited(_openFocusOrb())
           : null,
       bodyBuilder: (context, spec) {
+        // Mount each tab on its first visit, preserving its editors and scroll state.
+        _visited.add(_selectedDestinationId);
+        final builders = [
+          _buildHomePage,
+          _buildPlansPage,
+          (DesktopPresentationSpec s) => Builder(
+              builder: (context) => _buildFocusPage(
+                  s, FocusClockScope.watch(context, widget.focusSession))),
+          _buildCompanionsPage,
+          _buildInboxPage,
+          _buildStatsPage,
+        ];
         return IndexedStack(
           index: _primaryIds.indexOf(_selectedDestinationId),
           children: [
-            _buildHomePage(spec),
-            _buildPlansPage(spec),
-            _buildFocusPage(spec),
-            _buildCompanionsPage(spec),
-            _buildInboxPage(spec),
-            _buildStatsPage(spec),
+            for (var i = 0; i < _primaryIds.length; i++)
+              if (_visited.contains(_primaryIds[i]))
+                TickerMode(
+                    enabled: _primaryIds[i] == _selectedDestinationId,
+                    child: builders[i](spec))
+              else
+                const SizedBox.shrink(),
           ],
         );
       },
     );
   }
+
+  _HeroStatement? _homeHero;
+  Widget? _homeTimer;
+  Record? _timerInputs;
 
   Widget _buildHomePage(DesktopPresentationSpec spec) {
     final palette = _HomePalette.of(context, widget.visualTheme);
@@ -634,6 +658,38 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
       theme: widget.visualTheme,
       localDate: DateTime.now(),
     );
+    final previous = _homeHero;
+    if (previous == null ||
+        previous.isChinese != _isChinese ||
+        previous.palette.visualTheme != widget.visualTheme ||
+        previous.dayIndex != dailySlogan.dayIndex) {
+      _homeHero = _HeroStatement(
+        isChinese: _isChinese,
+        palette: palette,
+        dayIndex: dailySlogan.dayIndex,
+        eyebrow: 'INNOCENCE',
+        title: dailySlogan.title(isChinese: _isChinese),
+        description: dailySlogan.subtitle(isChinese: _isChinese),
+      );
+    }
+    final inputs =
+        (widget.visualTheme, _isChinese, widget.isBusy, widget.focusSession);
+    if (_timerInputs != inputs) {
+      _timerInputs = inputs;
+      _homeTimer = Builder(builder: (context) {
+        final session = FocusClockScope.watch(context, widget.focusSession);
+        return _FocusPanel(
+          palette: palette,
+          session: session,
+          isChinese: _isChinese,
+          isBusy: widget.isBusy,
+          onAction: () => widget.focusSession.active
+              ? widget.onFinishFocus()
+              : widget.onStartFocus(),
+          onToggle: () => widget.onToggleFocus(),
+        );
+      });
+    }
     return _PageCanvas(
       pageKey: const PageStorageKey<String>('desktop.home'),
       spec: spec,
@@ -655,37 +711,22 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
           ),
           const SizedBox(height: 18),
         ],
-        _HeroStatement(
-          isChinese: _isChinese,
-          palette: palette,
-          dayIndex: dailySlogan.dayIndex,
-          eyebrow: 'INNOCENCE',
-          title: dailySlogan.title(isChinese: _isChinese),
-          description: dailySlogan.subtitle(isChinese: _isChinese),
-        ),
+        _homeHero!,
         SizedBox(
             height: widget.visualTheme == AppVisualTheme.minimalism ? 24 : 20),
         _ResponsivePair(
           spec: spec,
           primaryFlex: 6,
           secondaryFlex: 5,
-          primary: _FocusPanel(
-            palette: palette,
-            session: widget.focusSession,
-            isChinese: _isChinese,
-            isBusy: widget.isBusy,
-            onAction: widget.focusSession.active
-                ? widget.onFinishFocus
-                : widget.onStartFocus,
-            onToggle: widget.onToggleFocus,
-          ),
+          primary: _homeTimer!,
           secondary: _HomePlanTabs(
             onReorderPlans: widget.onReorderPlans,
             palette: palette,
             plan: widget.todayPlan,
             annualOverview: widget.annualPlanOverview,
             isChinese: _isChinese,
-            isBusy: widget.isBusy,
+            isBusy: widget.isBusy || widget.isSavingPlan,
+            toggleBusy: widget.isBusy,
             density: spec.defaultDensity,
             onEdit: widget.onEditTodayPlan,
             onToggle: widget.onToggleTodayPlanItem,
@@ -709,8 +750,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
             _MetricData(
               label: _text('学习时长', 'Study time'),
               value: widget.statsOverview.totalStudyDurationLabel,
-              note: _text('近 ${widget.statsOverview.rangeDays} 天',
-                  'Last ${widget.statsOverview.rangeDays} days'),
+              note: statsRangeLabel(context, widget.statsOverview.rangeDays),
             ),
             _MetricData(
               label: _text('今日计划完成率', 'Today plan completion'),
@@ -735,7 +775,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
             palette: palette,
             status: widget.checkInStatus,
             isChinese: _isChinese,
-            isBusy: widget.isBusy,
+            isBusy: widget.isBusy || widget.isSavingPlan,
             onSubmit: widget.onSubmitCheckIn,
           ),
           secondary: _SummaryPanel(
@@ -891,7 +931,9 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
                     'complete · ${widget.todayPlan.plannedDurationLabel}',
               ),
               actionLabel: _text('编辑今日计划', 'Edit today plan'),
-              onAction: widget.isBusy ? null : widget.onEditTodayPlan,
+              onAction: widget.isBusy || widget.isSavingPlan
+                  ? null
+                  : widget.onEditTodayPlan,
             ),
             const SizedBox(height: 20),
             _PlanPanel(
@@ -899,7 +941,8 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
               palette: palette,
               plan: widget.todayPlan,
               isChinese: _isChinese,
-              isBusy: widget.isBusy,
+              isBusy: widget.isBusy || widget.isSavingPlan,
+              toggleBusy: widget.isBusy,
               density: spec.defaultDensity,
               onEdit: widget.onEditTodayPlan,
               onToggle: widget.onToggleTodayPlanItem,
@@ -915,7 +958,9 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
                 children: [
                   FilledButton.icon(
                     key: const ValueKey('save-current-plan-as-archive'),
-                    onPressed: widget.isBusy || !widget.todayPlan.hasItems
+                    onPressed: widget.isBusy ||
+                            widget.isSavingPlan ||
+                            !widget.todayPlan.hasItems
                         ? null
                         : _saveCurrentPlanAsArchive,
                     icon: const Icon(Icons.inventory_2_outlined),
@@ -965,7 +1010,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
             overview: widget.monthPlanOverview,
             templates: widget.weeklyTemplates,
             isChinese: _isChinese,
-            isBusy: widget.isBusy,
+            isBusy: widget.isBusy || widget.isSavingPlan,
             onPreviousMonth: widget.onPreviousMonth,
             onCurrentMonth: widget.onCurrentMonth,
             onNextMonth: widget.onNextMonth,
@@ -981,7 +1026,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
     );
   }
 
-  Widget _buildFocusPage(DesktopPresentationSpec spec) {
+  Widget _buildFocusPage(DesktopPresentationSpec spec, FocusSession focus) {
     final palette = _HomePalette.of(context, widget.visualTheme);
     return _PageCanvas(
       pageKey: const PageStorageKey<String>('desktop.focus'),
@@ -991,19 +1036,18 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
       children: [
         FocusSessionTabs(
             pomodoroController: widget.pomodoroController,
-            session: widget.focusSession,
+            session: focus,
             isChinese: _isChinese,
             isBusy: widget.isBusy,
             onConfigure: widget.onConfigureFocusPomodoro,
             timer: _FocusPanel(
               palette: palette,
-              session: widget.focusSession,
+              session: focus,
               isChinese: _isChinese,
               isBusy: widget.isBusy,
               expanded: true,
-              onAction: widget.focusSession.active
-                  ? widget.onFinishFocus
-                  : widget.onStartFocus,
+              onAction:
+                  focus.active ? widget.onFinishFocus : widget.onStartFocus,
               onToggle: widget.onToggleFocus,
             )),
         const SizedBox(height: 20),
@@ -1013,17 +1057,17 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
           metrics: [
             _MetricData(
               label: _text('本次已进行', 'Elapsed'),
-              value: widget.focusSession.elapsedLabel,
+              value: focus.elapsedLabel,
               note: widget.isOfflineMode
                   ? _text('仅保存在本机', 'Stored on this device')
                   : _text('状态持续同步', 'State stays synchronized'),
             ),
             _MetricData(
               label: _text('番茄完成', 'Pomodoros'),
-              value: '${widget.focusSession.completedPomodoroCount}',
-              note: widget.focusSession.bindPomodoro
-                  ? _text('当前第 ${widget.focusSession.currentCycleNo} 轮',
-                      'Cycle ${widget.focusSession.currentCycleNo}')
+              value: '${focus.completedPomodoroCount}',
+              note: focus.bindPomodoro
+                  ? _text('当前第 ${focus.currentCycleNo} 轮',
+                      'Cycle ${focus.currentCycleNo}')
                   : _text('本次未绑定番茄', 'Not bound this session'),
             ),
             _MetricData(
@@ -1202,13 +1246,19 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
       children: [
         _SectionLead(
           palette: palette,
-          title: _text('近 ${widget.statsOverview.rangeDays} 天',
-              'Last ${widget.statsOverview.rangeDays} days'),
+          title: statsRangeLabel(context, widget.statsOverview.rangeDays),
           description: _text('趋势、完成率和失败记录使用同一组统计数据。',
               'Trends, completion and failures share one statistics source.'),
           actionLabel: _text('打开完整统计', 'Open full statistics'),
           onAction: widget.onOpenStats,
         ),
+        if (widget.onStatsRangeChanged != null) ...[
+          const SizedBox(height: 12),
+          StatsRangePicker(
+            days: widget.statsOverview.rangeDays,
+            onChanged: widget.isBusy ? null : widget.onStatsRangeChanged,
+          ),
+        ],
         const SizedBox(height: 20),
         _MetricGrid(
           spec: spec,
@@ -4057,6 +4107,7 @@ class _HomePlanTabs extends StatefulWidget {
     required this.annualOverview,
     required this.isChinese,
     required this.isBusy,
+    required this.toggleBusy,
     required this.density,
     required this.onEdit,
     required this.onToggle,
@@ -4070,6 +4121,7 @@ class _HomePlanTabs extends StatefulWidget {
   final AnnualPlanOverview annualOverview;
   final bool isChinese;
   final bool isBusy;
+  final bool toggleBusy;
   final ComponentPresentationDensity density;
   final Future<void> Function() onEdit;
   final Future<void> Function(int index, bool completed) onToggle;
@@ -4178,6 +4230,7 @@ class _HomePlanTabsState extends State<_HomePlanTabs> {
             plan: widget.plan,
             isChinese: widget.isChinese,
             isBusy: widget.isBusy,
+            toggleBusy: widget.toggleBusy,
             density: widget.density,
             onEdit: widget.onEdit,
             onToggle: widget.onToggle,
@@ -4278,6 +4331,7 @@ class _PlanPanel extends StatelessWidget {
     required this.plan,
     required this.isChinese,
     required this.isBusy,
+    required this.toggleBusy,
     required this.density,
     required this.onEdit,
     required this.onToggle,
@@ -4289,6 +4343,7 @@ class _PlanPanel extends StatelessWidget {
   final TodayPlan plan;
   final bool isChinese;
   final bool isBusy;
+  final bool toggleBusy;
   final ComponentPresentationDensity density;
   final Future<void> Function() onEdit;
   final Future<void> Function(int index, bool completed) onToggle;
@@ -4320,10 +4375,12 @@ class _PlanPanel extends StatelessWidget {
           _PanelTitle(
             palette: palette,
             title: _text('今日计划', 'Today plan'),
-            subtitle: _text('${plan.completedCount}/${plan.totalCount} 已完成',
-                '${plan.completedCount}/${plan.totalCount} complete'),
+            subtitle: isBusy && !toggleBusy
+                ? _text('待同步', 'Sync pending')
+                : _text('${plan.completedCount}/${plan.totalCount} 已完成',
+                    '${plan.completedCount}/${plan.totalCount} complete'),
             actionLabel: showHeaderAction ? _text('编辑', 'Edit') : null,
-            onAction: showHeaderAction ? onEdit : null,
+            onAction: showHeaderAction && !isBusy ? onEdit : null,
           ),
           PlanOrderButton(
               order: PlanOrder.today(plan),
@@ -4355,7 +4412,7 @@ class _PlanPanel extends StatelessWidget {
                 _PlanRow(
                   palette: palette,
                   item: entry.value,
-                  isBusy: isBusy,
+                  isBusy: toggleBusy,
                   onChanged: (completed) => onToggle(entry.key, completed),
                 ),
                 if (palette.visualTheme == AppVisualTheme.minimalism &&

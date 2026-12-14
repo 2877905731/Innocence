@@ -16,7 +16,19 @@ class StatsApi {
       'stats/overview?days=$days',
       headers: session.authHeaders,
     );
-    if (data is! Map<String, dynamic>) {
+    if (data is! Map<String, dynamic> ||
+        data['rangeDays'] != days ||
+        data['totalStudyDurationMinutes'] is! int ||
+        data['totalPomodoroCompleted'] is! int ||
+        (days == StatsOverview.allTime &&
+            (data['trend'] is! List ||
+                data['failures'] is! List ||
+                data['teammates'] is! List ||
+                data['activePlanDays'] is! int ||
+                data['totalCheckInDays'] is! int ||
+                data['totalFailedCheckInAttempts'] is! int ||
+                data['planCompletionRate'] is! int ||
+                data['checkInSuccessRate'] is! int))) {
       throw const ApiException('Failed to load the statistics overview.');
     }
     return StatsOverview.fromJson(data);

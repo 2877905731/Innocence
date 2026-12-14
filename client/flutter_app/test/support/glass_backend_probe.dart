@@ -22,7 +22,7 @@ Future<void> main() async {
     final texture = picture.toImageSync(256, 160);
     picture.dispose();
     final shader = program.fragmentShader();
-    final uniforms = [120.0, 100.0, 256.0, 160.0, 40.0, 20.0, 15.0, 0.0];
+    final uniforms = [120.0, 100.0, 256.0, 160.0, 40.0, 20.0, 15.0, 0.0, 1.0];
     for (var i = 0; i < uniforms.length; i++) {
       shader.setFloat(i, uniforms[i]);
     }

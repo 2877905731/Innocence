@@ -6,6 +6,7 @@ uniform vec2 uSceneSize;
 uniform vec2 uOrigin;
 uniform float uRadius;
 uniform float uStrength;
+uniform float uReuseLightSamples;
 uniform sampler2D uScene;
 out vec4 fragColor;
 
@@ -42,14 +43,18 @@ void main() {
       + normal * (23.0 * rim);
   vec2 source = uOrigin + p + bend * uStrength;
   vec2 dispersion = (normal * (2.8 * rim) + vec2(1.3, -0.9) * dome) * uStrength;
-  vec3 color = vec3(lightAt(source + dispersion).r,
-                    lightAt(source).g,
-                    lightAt(source - dispersion).b);
-  // Small multi-tap frost retains the beam's shape and bend.
-  vec3 frost = (lightAt(source + vec2(4.0, 0.0))
-             + lightAt(source - vec2(4.0, 0.0))
-             + lightAt(source + vec2(0.0, 4.0))
-             + lightAt(source - vec2(0.0, 4.0))) * 0.25;
+  vec3 plusLight = lightAt(source + dispersion);
+  vec3 minusLight = lightAt(source - dispersion);
+  vec3 color = vec3(plusLight.r, lightAt(source).g, minusLight.b);
+  // Android's light texture is already blurred. Its two symmetric samples
+  // approximate the frost without four extra texture reads per panel pixel.
+  vec3 frost = (plusLight + minusLight) * 0.5;
+  if (uReuseLightSamples < 0.5) {
+    frost = (lightAt(source + vec2(4.0, 0.0))
+           + lightAt(source - vec2(4.0, 0.0))
+           + lightAt(source + vec2(0.0, 4.0))
+           + lightAt(source - vec2(0.0, 4.0))) * 0.25;
+  }
   color = mix(color, frost, 0.16 * uStrength);
   float energy = max(color.r, max(color.g, color.b));
   color *= 1.0 + (0.20 * dome + 0.30 * rim) * uStrength;

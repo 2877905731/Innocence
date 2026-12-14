@@ -6,19 +6,11 @@
 
     <resultMap id="StatsDayValueResultMap" type="com.innocence.server.modules.stats.domain.StatsDayValue">
         <result property="statsDate" column="stats_date"/>
-        <result property="value" column="value"/>
-    </resultMap>
-
-    <resultMap id="StatsPlanDayValueResultMap" type="com.innocence.server.modules.stats.domain.StatsPlanDayValue">
-        <result property="statsDate" column="stats_date"/>
+        <result property="durationMinutes" column="duration_minutes"/>
+        <result property="completedPomodoros" column="completed_pomodoros"/>
         <result property="completedCount" column="completed_count"/>
         <result property="totalCount" column="total_count"/>
-    </resultMap>
-
-    <resultMap id="StatsCheckInDayValueResultMap" type="com.innocence.server.modules.stats.domain.StatsCheckInDayValue">
-        <result property="statsDate" column="stats_date"/>
         <result property="successCount" column="success_count"/>
-        <result property="failedAttempts" column="failed_attempts"/>
     </resultMap>
 
     <resultMap id="StatsFailureDayValueResultMap" type="com.innocence.server.modules.stats.domain.StatsFailureDayValue">
@@ -31,72 +23,51 @@
         <result property="lastAttemptTime" column="last_attempt_time"/>
     </resultMap>
 
-    <select id="findDailyStudyDuration" resultMap="StatsDayValueResultMap">
-        select date(coalesce(actual_end_time, create_time)) as stats_date,
-               cast(coalesce(sum(duration_seconds), 0) / 60 as signed) as value
-        from study_timer_record
-        where user_id = #{userId}
-          and status = 'finished'
-          and date(coalesce(actual_end_time, create_time)) between #{startDate} and #{endDate}
-        group by date(coalesce(actual_end_time, create_time))
-        order by stats_date asc
-    </select>
-
-    <select id="findDailyPomodoroCompleted" resultMap="StatsDayValueResultMap">
-        select date(coalesce(actual_end_time, create_time)) as stats_date,
-               coalesce(sum(completed_pomodoro_count), 0) as value
-        from study_timer_record
-        where user_id = #{userId}
-          and status = 'finished'
-          and date(coalesce(actual_end_time, create_time)) between #{startDate} and #{endDate}
-        group by date(coalesce(actual_end_time, create_time))
-        order by stats_date asc
-    </select>
-
-    <select id="findDailyPlanCompletion" resultMap="StatsPlanDayValueResultMap">
-        select dp.plan_date as stats_date,
-               coalesce(sum(case when dpi.status = 1 then 1 else 0 end), 0) as completed_count,
-               count(dpi.id) as total_count
-        from daily_plan dp
-                 left join daily_plan_item dpi on dp.id = dpi.plan_id
-        where dp.user_id = #{userId}
-          and dp.plan_date between #{startDate} and #{endDate}
-        group by dp.plan_date
-        order by dp.plan_date asc
-    </select>
-
-    <select id="findDailyCheckInStats" resultMap="StatsCheckInDayValueResultMap">
-        select merged.stats_date,
-               coalesce(success.success_count, 0) as success_count,
-               coalesce(failure.failed_attempts, 0) as failed_attempts
+    <!-- Each branch returns one row per date. Union keeps days with only a
+         check-in or only a timer, without multiplying tasks by timer count. -->
+    <select id="findDailyStats" resultMap="StatsDayValueResultMap">
+        select stats_date, sum(duration_minutes) as duration_minutes,
+               sum(completed_pomodoros) as completed_pomodoros,
+               sum(completed_count) as completed_count, sum(total_count) as total_count,
+               sum(success_count) as success_count
         from (
-                 select check_in_date as stats_date
-                 from check_in_record
-                 where user_id = #{userId}
-                   and check_in_date between #{startDate} and #{endDate}
-                 union
-                 select check_in_date as stats_date
-                 from check_in_fail_record
-                 where user_id = #{userId}
-                   and check_in_date between #{startDate} and #{endDate}
-             ) merged
-                 left join (
-                     select check_in_date,
-                            count(1) as success_count
-                     from check_in_record
-                     where user_id = #{userId}
-                       and check_in_date between #{startDate} and #{endDate}
-                     group by check_in_date
-                 ) success on merged.stats_date = success.check_in_date
-                 left join (
-                     select check_in_date,
-                            coalesce(sum(attempt_count), 0) as failed_attempts
-                     from check_in_fail_record
-                     where user_id = #{userId}
-                       and check_in_date between #{startDate} and #{endDate}
-                     group by check_in_date
-                 ) failure on merged.stats_date = failure.check_in_date
-        order by merged.stats_date asc
+            select date(coalesce(actual_end_time, create_time)) as stats_date,
+                   cast(coalesce(sum(duration_seconds), 0) / 60 as signed) as duration_minutes,
+                   coalesce(sum(completed_pomodoro_count), 0) as completed_pomodoros,
+                   0 as completed_count, 0 as total_count, 0 as success_count
+            from study_timer_record
+            where user_id = #{userId} and status = 'finished'
+              <!-- Keep both ranges indexable. Creation time is a fallback only
+                   when no actual end was recorded, never a second match. -->
+              and (
+                  (actual_end_time &lt; date_add(#{endDate}, interval 1 day)
+                      <if test="startDate != null">and actual_end_time &gt;= #{startDate}</if>)
+                  or (actual_end_time is null
+                      <if test="startDate != null">and create_time &gt;= #{startDate}</if>
+                      and create_time &lt; date_add(#{endDate}, interval 1 day))
+              )
+            group by date(coalesce(actual_end_time, create_time))
+            union all
+            select dp.plan_date, 0, 0, sum(case when dpi.status = 1 then 1 else 0 end), count(*), 0
+            from daily_plan dp
+                     inner join daily_plan_item dpi on dpi.plan_id = dp.id and dpi.user_id = dp.user_id
+            where dp.user_id = #{userId} and dp.plan_date &lt;= #{endDate}
+              <if test="startDate != null">and dp.plan_date &gt;= #{startDate}</if>
+            group by dp.plan_date
+            union all
+            select check_in_date, 0, 0, 0, 0, count(*)
+            from check_in_record
+            where user_id = #{userId} and check_in_date &lt;= #{endDate}
+              <if test="startDate != null">and check_in_date &gt;= #{startDate}</if>
+            group by check_in_date
+        ) daily
+        group by stats_date
+    </select>
+
+    <select id="findFailureDates" resultType="java.time.LocalDate">
+        select distinct check_in_date
+        from check_in_fail_record
+        where user_id = #{userId} and check_in_date &lt;= #{endDate}
     </select>
 
     <select id="findFailureRecords" resultMap="StatsFailureDayValueResultMap">
@@ -109,7 +80,8 @@
                last_attempt_time
         from check_in_fail_record
         where user_id = #{userId}
-          and check_in_date between #{startDate} and #{endDate}
+          and check_in_date &lt;= #{endDate}
+          <if test="startDate != null">and check_in_date &gt;= #{startDate}</if>
         order by check_in_date desc, last_attempt_time desc
     </select>
 

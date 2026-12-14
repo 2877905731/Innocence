@@ -112,21 +112,11 @@ public class TeamService {
 
     @Transactional(readOnly = true)
     public List<TeammateStatsResponse> getTeammateStats(Long userId) {
-        StudyTeamMember currentMember = teamMapper.findActiveMemberByUserId(userId);
-        if (currentMember == null || currentMember.getTeamId() == null) {
-            return List.of();
-        }
-        StudyTeam team = teamMapper.findActiveTeamById(currentMember.getTeamId());
-        if (team == null) {
-            return List.of();
-        }
-
         LocalDate today = LocalDate.now();
         LocalDateTime rangeStart = today.atStartOfDay();
         LocalDateTime rangeEnd = rangeStart.plusDays(1);
 
         List<TeammateStatsRow> rows = teamMapper.findActiveTeammateStats(
-                currentMember.getTeamId(),
                 userId,
                 today,
                 rangeStart,

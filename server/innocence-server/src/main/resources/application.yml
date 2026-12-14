@@ -3,6 +3,14 @@ spring:
     name: innocence-server
   profiles:
     active: local
+  datasource:
+    hikari:
+      # Cache statement handles per connection. Query results are never cached.
+      data-source-properties:
+        useServerPrepStmts: true
+        cachePrepStmts: true
+        prepStmtCacheSize: 128
+        prepStmtCacheSqlLimit: 8192
   servlet:
     multipart:
       max-file-size: 314572800B

@@ -7,6 +7,7 @@ import 'package:innocence_flutter/app/app_language.dart';
 import 'package:innocence_flutter/app/app_visual_theme.dart';
 import 'package:innocence_flutter/core/widgets/minimal_white_hero.dart';
 import 'package:innocence_flutter/core/widgets/focus_timer_dial.dart';
+import 'package:innocence_flutter/core/widgets/focus_clock_scope.dart';
 import 'package:innocence_flutter/core/widgets/glass_motion_backdrop.dart';
 import 'package:innocence_flutter/features/account/domain/models/user_profile.dart';
 import 'package:innocence_flutter/features/checkin/domain/models/check_in_status.dart';
@@ -28,7 +29,9 @@ Widget androidHomeFixture({
   Future<void> Function()? onStartFocus,
   Future<void> Function()? onToggleFocusPause,
   Future<void> Function()? onFinishFocus,
+  Future<void> Function()? onRefresh,
   bool isBusy = false,
+  bool isSavingPlan = false,
   double textScale = 1,
   String? fontFamily,
 }) {
@@ -73,9 +76,10 @@ Widget androidHomeFixture({
           NotificationOverview.fromJson(const {'unreadCount': 5}),
       isOfflineMode: offline,
       isBusy: isBusy,
+      isSavingPlan: isSavingPlan,
       bannerMessage: null,
       onClearBanner: () {},
-      onRefresh: () async {},
+      onRefresh: onRefresh ?? () async {},
       onLogout: () async {},
       onOpenPlanEditor: () async {},
       onToggleTodayPlanItem: onToggleTodayPlanItem ?? (_, __) async {},
@@ -94,6 +98,51 @@ Widget androidHomeFixture({
 }
 
 void main() {
+  testWidgets(
+      'focus ticks refresh the clock without rebuilding the card or its button',
+      (tester) async {
+    tester.view.physicalSize = const Size(440, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final initial = FocusSession.fromJson(const {
+      'active': true,
+      'plannedMinutes': 5,
+      'remainingSeconds': 300,
+    });
+    final clock = ValueNotifier(initial);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(FocusClockScope(
+        notifier: clock, child: androidHomeFixture(focusSession: initial)));
+    final hero = tester.widget<MinimalWhiteHero>(find.byType(MinimalWhiteHero));
+    final shell = tester.widget<Scaffold>(find.byType(Scaffold));
+    final card = find.byKey(const ValueKey('android-focus-summary'));
+    final open = find.byKey(const ValueKey('android-focus-open'));
+    final originalCard = tester.widget(card);
+    final originalButton = tester.widget(open);
+    final next = initial
+        .advanceTo(initial.referenceTime.add(const Duration(seconds: 1)));
+    clock.value = next;
+    await tester.pump();
+    expect(
+        tester
+            .widget<FocusTimerDial>(find.byType(FocusTimerDial))
+            .session
+            .remainingSeconds,
+        299);
+    expect(tester.widget<MinimalWhiteHero>(find.byType(MinimalWhiteHero)),
+        same(hero));
+    expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(shell));
+    expect(tester.widget(card), same(originalCard));
+    expect(tester.widget(open), same(originalButton));
+    expect(find.text(next.remainingLabel), findsOneWidget);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('android-focus-session')), findsOneWidget);
+    expect(find.text(next.remainingLabel), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Android daily slogan follows theme and language during focus',
       (tester) async {
     tester.view.physicalSize = const Size(320, 720);
@@ -169,6 +218,52 @@ void main() {
     expect(find.text('已完成 0/0 项'), findsOneWidget);
   });
 
+  testWidgets(
+      'transparent home toolbar preserves touch and accessibility at large scale',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var refreshes = 0;
+    for (final theme in [AppVisualTheme.minimalism, AppVisualTheme.glass]) {
+      final english = theme == AppVisualTheme.glass;
+      Widget home(bool busy) => androidHomeFixture(
+            visualTheme: theme,
+            textScale: 2,
+            language:
+                english ? AppLanguage.english : AppLanguage.simplifiedChinese,
+            isBusy: busy,
+            onRefresh: () async {
+              refreshes++;
+            },
+          );
+      await tester.pumpWidget(home(false));
+      await tester.pump(const Duration(milliseconds: 350));
+      final more =
+          find.byTooltip(english ? 'Open navigation drawer' : '打开功能侧边栏');
+      final refresh = find.byTooltip(english ? 'Refresh' : '刷新');
+      for (final button in [more, refresh]) {
+        expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
+        expect(tester.getSemantics(button),
+            isSemantics(isButton: true, isEnabled: true, hasTapAction: true));
+      }
+      expect(tester.getSemantics(find.text(english ? 'Home' : '首页').first),
+          isSemantics(isHeader: true));
+      final previous = refreshes;
+      await tester.tap(refresh);
+      await tester.pumpWidget(home(true));
+      expect(refreshes, previous + 1);
+      expect(tester.getSemantics(refresh),
+          isSemantics(isButton: true, isEnabled: false, hasTapAction: false));
+      await tester.tap(refresh);
+      await tester.pump();
+      expect(refreshes, previous + 1);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('ellipsis button opens the drawer and switches destinations',
       (tester) async {
     await tester.pumpWidget(androidHomeFixture());
@@ -238,7 +333,7 @@ void main() {
     expect(find.text('未读 5 条'), findsNothing);
   });
 
-  testWidgets('plan task action keeps the existing model callback',
+  testWidgets('plan task can be unchecked while the first save is pending',
       (tester) async {
     final toggles = <String>[];
     final plan = TodayPlan.fromJson(const {
@@ -253,12 +348,14 @@ void main() {
         },
       ],
     });
-    await tester.pumpWidget(androidHomeFixture(
-      todayPlan: plan,
-      onToggleTodayPlanItem: (index, completed) async {
-        toggles.add('$index:$completed');
-      },
-    ));
+    Widget buildPlan(bool pending) => androidHomeFixture(
+          todayPlan: pending ? plan.toggleAt(0, true) : plan,
+          isSavingPlan: pending,
+          onToggleTodayPlanItem: (index, completed) async {
+            toggles.add('$index:$completed');
+          },
+        );
+    await tester.pumpWidget(buildPlan(false));
 
     await tester.tap(find.byKey(const ValueKey('android-more-navigation')));
     await tester.pumpAndSettle();
@@ -268,5 +365,12 @@ void main() {
     await tester.pump();
 
     expect(toggles, ['0:true']);
+    await tester.pumpWidget(buildPlan(true));
+    // The pending progress bar intentionally animates until acknowledgement.
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('待同步'), findsOneWidget);
+    await tester.tap(find.text('Synthetic study task'));
+    await tester.pump();
+    expect(toggles, ['0:true', '0:false']);
   });
 }

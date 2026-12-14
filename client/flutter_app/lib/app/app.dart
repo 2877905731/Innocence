@@ -1,3 +1,4 @@
+import 'package:innocence_flutter/core/widgets/focus_clock_scope.dart';
 import '../features/assistant/presentation/assistant_page.dart';
 import '../features/assistant/presentation/assistant_chat_page.dart';
 import 'dart:async';
@@ -78,7 +79,6 @@ class _InnocenceAppState extends State<InnocenceApp> {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge([
-        widget.sessionController,
         widget.languageController,
         widget.visualThemeController,
       ]),
@@ -101,36 +101,43 @@ class _InnocenceAppState extends State<InnocenceApp> {
           debugShowCheckedModeBanner: false,
           theme: visualTokens.toThemeData(visualTheme),
           themeMode: visualTokens.isDark ? ThemeMode.dark : ThemeMode.light,
-          builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
-            value: overlayStyle,
-            child: Column(children: [
-              if (widget.sessionController.focusSession.active &&
-                  widget.sessionController.focusNoticeStatus !=
-                      FocusNoticeStatus.available)
-                Material(
-                  color: Theme.of(context).colorScheme.secondaryContainer,
-                  child: SafeArea(
-                    bottom: false,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 4),
-                      child: Row(children: [
-                        Expanded(child: Text(_focusNoticeMessage(language))),
-                        if (widget.sessionController.focusNoticeStatus ==
-                                FocusNoticeStatus.permissionRequired ||
-                            widget.sessionController.focusNoticeStatus ==
-                                FocusNoticeStatus.exactPermissionRequired)
-                          TextButton(
-                            onPressed:
-                                widget.sessionController.enableFocusNotices,
-                            child: Text(language.isChinese ? '开启提醒' : 'Enable'),
-                          ),
-                      ]),
+          // Timer ticks and pending writes only affect the home content and
+          // reminder strip. Reuse the navigator, localization and theme tree.
+          builder: (context, child) => AnimatedBuilder(
+            animation: widget.sessionController,
+            child: child,
+            builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+              value: overlayStyle,
+              child: Column(children: [
+                if (widget.sessionController.focusSession.active &&
+                    widget.sessionController.focusNoticeStatus !=
+                        FocusNoticeStatus.available)
+                  Material(
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 4),
+                        child: Row(children: [
+                          Expanded(child: Text(_focusNoticeMessage(language))),
+                          if (widget.sessionController.focusNoticeStatus ==
+                                  FocusNoticeStatus.permissionRequired ||
+                              widget.sessionController.focusNoticeStatus ==
+                                  FocusNoticeStatus.exactPermissionRequired)
+                            TextButton(
+                              onPressed:
+                                  widget.sessionController.enableFocusNotices,
+                              child:
+                                  Text(language.isChinese ? '开启提醒' : 'Enable'),
+                            ),
+                        ]),
+                      ),
                     ),
                   ),
-                ),
-              Expanded(child: child ?? const SizedBox.shrink()),
-            ]),
+                Expanded(child: child ?? const SizedBox.shrink()),
+              ]),
+            ),
           ),
           locale: language.locale,
           supportedLocales: const [
@@ -142,7 +149,13 @@ class _InnocenceAppState extends State<InnocenceApp> {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          home: _buildHome(language, visualTheme),
+          home: FocusClockScope(
+            notifier: widget.sessionController.focusClock,
+            child: AnimatedBuilder(
+              animation: widget.sessionController,
+              builder: (_, __) => _buildHome(language, visualTheme),
+            ),
+          ),
         );
       },
     );
@@ -171,6 +184,39 @@ class _InnocenceAppState extends State<InnocenceApp> {
 
     switch (widget.sessionController.status) {
       case SessionStatus.initializing:
+        if (widget.sessionController.startupPreview case final plan?) {
+          return Scaffold(
+            body: SafeArea(
+                child: Center(
+                    child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 620),
+                        child: ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.all(24),
+                            children: [
+                              Text(language.isChinese ? '今日计划' : 'Today’s plan',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineSmall),
+                              const SizedBox(height: 8),
+                              Text(language.isChinese
+                                  ? '上次同步的内容 · 正在获取最新计划'
+                                  : 'Last synced · Checking for updates'),
+                              const SizedBox(height: 16),
+                              const LinearProgressIndicator(),
+                              for (final item in plan.items.take(8))
+                                ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(item.completed
+                                        ? Icons.check_circle_outline
+                                        : Icons.radio_button_unchecked),
+                                    title: Text(item.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis),
+                                    trailing: Text(item.durationLabel))
+                            ])))),
+          );
+        }
         if (isAndroid) {
           return _AndroidLaunchScreen(language: language);
         }
@@ -193,6 +239,7 @@ class _InnocenceAppState extends State<InnocenceApp> {
           child: Stack(
             children: [
               HomePage(
+                previews: widget.sessionController.previews,
                 pomodoroController: widget.sessionController.pomodoro,
                 assistantNavigation: _assistantNavigation,
                 onOpenAssistant: () async {
@@ -242,6 +289,7 @@ class _InnocenceAppState extends State<InnocenceApp> {
                 todayPlan: widget.sessionController.todayPlan,
                 isOfflineMode: widget.sessionController.isOffline,
                 isBusy: widget.sessionController.isBusy,
+                isSavingPlan: widget.sessionController.isSavingPlan,
                 bannerMessage: widget.sessionController.bannerMessage,
                 onClearBanner: widget.sessionController.clearBanner,
                 onRequireOnline: widget.sessionController.requireOnlineFeature,
@@ -344,7 +392,9 @@ class _InnocenceAppState extends State<InnocenceApp> {
                     widget.sessionController.reportTeamChatMessage,
                 onLoadTeamWorkspaceSnapshot:
                     widget.sessionController.loadTeamWorkspaceSnapshot,
-                onSaveTodayPlan: widget.sessionController.saveTodayPlan,
+                onSaveTodayPlan: widget.sessionController.saveFromEditor,
+                readTodayDraft: widget.sessionController.readTodayDraft,
+                saveTodayDraft: widget.sessionController.saveTodayDraft,
                 onLoadPlanByDate: widget.sessionController.loadPlanByDate,
                 weekPlanOverview: widget.sessionController.weekPlanOverview,
                 monthPlanOverview: widget.sessionController.monthPlanOverview,
@@ -447,17 +497,20 @@ class _AndroidLaunchScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Innocence')),
-      body: SafeArea(
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
+      child: SafeArea(
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Text('Innocence', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 24),
               const CircularProgressIndicator(),
               const SizedBox(height: 24),
               Text(language.launchMessage,
-                  style: Theme.of(context).textTheme.bodyLarge),
+                  style: theme.textTheme.bodyLarge),
             ],
           ),
         ),

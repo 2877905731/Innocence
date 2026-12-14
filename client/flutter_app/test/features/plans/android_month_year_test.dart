@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,7 +45,7 @@ TodayPlan _plan(String date) =>
           sortOrder: 0),
     ]);
 
-Future<void> _tap(WidgetTester tester, Finder finder) async {
+Future<void> _reveal(WidgetTester tester, Finder finder) async {
   if (finder.evaluate().isEmpty) {
     final vertical = find
         .descendant(
@@ -61,8 +64,34 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   }
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await _reveal(tester, finder);
   await tester.tap(finder);
   await tester.pumpAndSettle();
+}
+
+Finder _progress(int delta) => find.byKey(ValueKey(
+    'android-progress-${delta > 0 ? 'plus' : 'minus'}-annual-a-${delta.abs()}'));
+
+class _TrackedSubtasks extends ListBase<AnnualPlanSubtask> {
+  int reads = 0;
+  @override
+  int get length => 1;
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+  @override
+  AnnualPlanSubtask operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    reads++;
+    return const AnnualPlanSubtask(
+        id: 'last', title: '末尾子任务', detail: '', completed: false, sortOrder: 0);
+  }
+
+  @override
+  void operator []=(int index, AnnualPlanSubtask value) =>
+      throw UnsupportedError('read only');
 }
 
 Widget _host({
@@ -71,6 +100,8 @@ Widget _host({
   double scale = 1,
   double keyboard = 0,
   AnnualPlanSegment? initial,
+  List<AnnualPlanSegment> additional = const [],
+  String? savedNotice,
   Future<bool> Function(AnnualPlanSegment)? onSave,
   Future<bool> Function(TodayPlan)? onSaveDate,
   void Function(String)? onLoadDate,
@@ -80,9 +111,11 @@ Widget _host({
   var month = MonthPlanOverview(
       month: '2028-02', days: [MonthPlanDay.fromPlan(_plan('2028-02-07'))]);
   var annual = AnnualPlanOverview.empty(2028);
+  String? notice;
+  var busy = false;
   if (initial != null) {
     annual = AnnualPlanOverview(
-        year: 2028, months: annual.months, segments: [initial]);
+        year: 2028, months: annual.months, segments: [initial, ...additional]);
   }
   final archive = WeeklyPlanTemplate(
       id: 11,
@@ -116,10 +149,10 @@ Widget _host({
               annual: annual,
               archives: [archive],
               todayPlan: _plan('2028-02-07'),
-              isBusy: false,
+              isBusy: busy,
               isOffline: true,
-              bannerMessage: null,
-              onClearBanner: () {},
+              bannerMessage: notice,
+              onClearBanner: () => update(() => notice = null),
               dayContent: () => [const Text('Daily tasks')],
               actions: AndroidPlanActions(
                 loadMonth: (value) async => update(() =>
@@ -141,12 +174,15 @@ Widget _host({
                 applyArchive: (_, dates, {required strategy}) async =>
                     onApply?.call(dates, strategy),
                 saveAnnual: (segment) async {
+                  if (savedNotice != null) update(() => busy = true);
                   final saved = onSave == null ? true : await onSave(segment);
+                  busy = false;
                   if (saved) {
+                    notice = savedNotice;
                     update(() => annual = AnnualPlanOverview(
                         year: segment.year,
                         months: annual.months,
-                        segments: [segment]));
+                        segments: [segment, ...additional]));
                   }
                   return saved;
                 },
@@ -158,6 +194,110 @@ Widget _host({
 }
 
 void main() {
+  testWidgets(
+      'annual progress stays put while saving and dismissing the receipt',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final scale in [1.0, 2.0]) {
+      tester.view.physicalSize = Size(scale == 1 ? 411 : 320, 860);
+      const notice = '年度任务已保存在本机。';
+      final ack = Completer<bool>();
+      await tester.pumpWidget(_host(
+          initial: _segment(progress: 45),
+          scale: scale,
+          savedNotice: notice,
+          onSave: (_) => ack.future));
+      await _tap(tester, find.text('年度'));
+      await _reveal(tester, _progress(5));
+      final position = tester.getRect(_progress(5));
+      await tester.tapAt(position.center);
+      await tester.pump();
+      expect(tester.getRect(_progress(5)), position);
+      ack.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('50%'), findsOneWidget);
+      expect(tester.getRect(_progress(5)), position);
+      await tester.tap(find.byKey(const ValueKey('android-annual-notice')));
+      await tester.pumpAndSettle();
+      expect(
+          find.descendant(
+              of: find.byType(AlertDialog), matching: find.text(notice)),
+          findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭提示'));
+      await tester.pumpAndSettle();
+      expect(find.text(notice), findsNothing);
+      expect(tester.getRect(_progress(5)), position);
+      await tester.tapAt(position.center);
+      await tester.pumpAndSettle();
+      expect(find.text('55%'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets(
+      'saving reuses the month ruler and changing year resets its selection',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(411, 860);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester
+        .pumpWidget(_host(initial: _segment(progress: 45), savedNotice: '已保存'));
+    await _tap(tester, find.text('年度'));
+    final february = find.byKey(const ValueKey('android-filter-month-2'));
+    Color? highlight() =>
+        tester.widget<TextButton>(february).style!.backgroundColor?.resolve({});
+
+    await _tap(tester, february);
+    expect(highlight(), isNotNull);
+    final before = tester.widget<TextButton>(february);
+    await _tap(tester, _progress(5));
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.text('已保存'), findsOneWidget);
+    expect(tester.widget<TextButton>(february), same(before));
+    await _tap(tester, find.byTooltip('关闭提示'));
+    expect(find.text('筛选 2 月'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(900, 860);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(february).width, greaterThan(48));
+    expect(highlight(), isNotNull);
+    await _tap(tester, find.byKey(const ValueKey('android-next-year')));
+    expect(find.text('2029 年度任务'), findsOneWidget);
+    expect(highlight(), isNull);
+    expect(find.text('左右滑动月份刻度'), findsOneWidget);
+    await _tap(tester, february);
+    await _tap(tester, february);
+    expect(highlight(), isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'offscreen annual cards only read subtasks when scrolled into view',
+      (tester) async {
+    final last = _TrackedSubtasks();
+    await tester.pumpWidget(_host(initial: _segment(), additional: [
+      for (var i = 1; i < 5; i++)
+        _segment().copyWith(
+            id: 'extra-$i',
+            clientEntityId: 'extra-$i',
+            subtasks: i == 4 ? last : const []),
+    ]));
+    await _tap(tester, find.text('年度'));
+    await _tap(tester, _progress(-1));
+    expect(last.reads, 0);
+    await _reveal(
+        tester, find.byKey(const ValueKey('android-annual-card-extra-4')));
+    expect(last.reads, greaterThan(0));
+    expect(find.text('末尾子任务'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('leap-month selection, date load, and explicit batch strategies',
       (tester) async {
     tester.view.physicalSize = const Size(411, 844);
@@ -211,6 +351,111 @@ void main() {
         findsOneWidget);
     expect(find.text('已选 0 天'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('annual increments align with their decrements at phone widths',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final theme in [AppVisualTheme.minimalism, AppVisualTheme.glass]) {
+      for (final (width, scale, language) in [
+        (390.0, 1.0, AppLanguage.simplifiedChinese),
+        (320.0, 1.0, AppLanguage.english),
+        (320.0, 2.0, AppLanguage.english),
+      ]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpWidget(_host(
+            theme: theme,
+            scale: scale,
+            language: language,
+            initial: _segment()));
+        final zh = language.isChinese;
+        await _tap(tester, find.text(zh ? '年度' : 'Year'));
+        await _reveal(tester, _progress(1));
+        final first = tester.getRect(_progress(1));
+        final charge = tester
+            .getRect(find.byKey(const ValueKey('android-charge-annual-a')));
+        final complete = tester
+            .getRect(find.byKey(const ValueKey('android-complete-annual-a')));
+        expect(first.top - charge.bottom, greaterThanOrEqualTo(12));
+        for (final (index, step) in [1, 5, 10].indexed) {
+          final plus = tester.getRect(_progress(step));
+          final minus = tester.getRect(_progress(-step));
+          for (final button in [plus, minus]) {
+            expect(button.width, closeTo(first.width, .01));
+            expect(button.width, greaterThanOrEqualTo(48));
+            expect(button.height, greaterThanOrEqualTo(48));
+            expect(complete.top - button.bottom, greaterThanOrEqualTo(12));
+          }
+          if (scale == 1) {
+            expect(plus.top, first.top);
+            expect(plus.left,
+                closeTo(first.left + index * (first.width + 8), .01));
+            expect(plus.left, minus.left);
+            expect(minus.top - plus.bottom, 8);
+          } else {
+            expect(plus.top, minus.top);
+            expect(plus.left - minus.right, 8);
+            expect(plus.top, first.top + index * (first.height + 8));
+          }
+        }
+        expect(tester.getSemantics(_progress(5)).label,
+            zh ? '增加进度 5%' : 'Increase progress by 5%');
+        expect(tester.getSemantics(_progress(-5)).label,
+            zh ? '减少进度 5%' : 'Decrease progress by 5%');
+        if (theme == AppVisualTheme.glass) {
+          for (final delta in [1, -1]) {
+            final style =
+                tester.widget<OutlinedButton>(_progress(delta)).style!;
+            final text = style.foregroundColor!.resolve({})!.computeLuminance();
+            final fill = style.backgroundColor!.resolve({})!;
+            for (final beam in [Colors.black, Colors.white]) {
+              final background =
+                  Color.alphaBlend(fill, beam).computeLuminance();
+              final ratio = (text + .05) / (background + .05);
+              expect(ratio < 1 ? 1 / ratio : ratio, greaterThanOrEqualTo(4.5));
+            }
+          }
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    }
+  });
+
+  testWidgets(
+      'annual progress locks all steps while saving and retries a failed write',
+      (tester) async {
+    final pending = Completer<bool>();
+    final attempts = <int>[];
+    await tester.pumpWidget(_host(
+        initial: _segment(progress: 0),
+        onSave: (value) async {
+          attempts.add(value.progressPercent);
+          if (attempts.length == 1) return pending.future;
+          return true;
+        }));
+    await _tap(tester, find.text('年度'));
+    await _reveal(tester, _progress(5));
+    for (final step in [1, 5, 10]) {
+      expect(tester.widget<OutlinedButton>(_progress(-step)).onPressed, isNull);
+    }
+    await tester.tap(_progress(5));
+    await tester.pump();
+    for (final delta in [1, 5, 10, -1, -5, -10]) {
+      expect(tester.widget<OutlinedButton>(_progress(delta)).onPressed, isNull);
+    }
+    pending.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('0%'), findsOneWidget);
+    expect(find.text('5%'), findsNothing);
+    await _tap(tester, _progress(5));
+    await _tap(tester, _progress(1));
+    await _tap(tester, _progress(-5));
+    await _tap(tester, _progress(-10));
+    expect(attempts, [5, 5, 6, 1, 0]);
+    expect(find.text('0%'), findsOneWidget);
   });
 
   testWidgets(

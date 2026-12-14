@@ -166,6 +166,14 @@
         limit 1
     </select>
 
+    <select id="findTemplateItemsByUserId" resultMap="WeeklyPlanTemplateItemResultMap">
+        select i.*
+        from weekly_plan_template_item i
+        join weekly_plan_template t on t.id = i.template_id and t.user_id = i.user_id
+        where i.user_id = #{userId}
+        order by i.template_id, i.sort_order, i.id
+    </select>
+
     <select id="findWeeklyTemplateItemsByTemplateId" resultMap="WeeklyPlanTemplateItemResultMap">
         select *
         from weekly_plan_template_item
@@ -256,6 +264,14 @@
         where id = #{segmentId}
           and user_id = #{userId}
     </delete>
+
+    <select id="findAnnualSubtasksByUserIdAndYear" resultMap="AnnualPlanSubtaskResultMap">
+        select s.*
+        from annual_plan_segment_subtask s
+        join annual_plan_segment a on a.id = s.segment_id and a.user_id = s.user_id
+        where a.user_id = #{userId} and a.plan_year = #{year}
+        order by s.segment_id, s.sort_order, s.id
+    </select>
 
     <select id="findAnnualPlanSubtasksBySegmentId" resultMap="AnnualPlanSubtaskResultMap">
         select *

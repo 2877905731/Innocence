@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,31 @@ void main() {
   tearDown(() async {
     await store.close();
     await tempDirectory.delete(recursive: true);
+  });
+
+  test('concurrent startup reads share an open and retry after failure',
+      () async {
+    var opens = 0;
+    store = OfflineStore(
+      databaseFactory: databaseFactoryFfi,
+      databasePathProvider: () async {
+        if (++opens == 1) throw StateError('storage unavailable');
+        return '${tempDirectory.path}${Platform.pathSeparator}shared.db';
+      },
+    );
+    await expectLater(Future.wait([store.initialize(), store.initialize()]),
+        throwsStateError);
+    expect(opens, 1);
+
+    final profiles = await Future.wait(
+      [store.readLocalProfile(), store.readLocalProfile()],
+    ).timeout(const Duration(seconds: 5));
+    expect(opens, 2);
+    expect(profiles, [null, null]);
+    final profile = await store.getOrCreateLocalProfile();
+    await store.close();
+    expect((await store.readLocalProfile())?.ownerScope, profile.ownerScope);
+    expect(opens, 3);
   });
 
   test('creates a stable local identity without a server user id', () async {
@@ -484,6 +510,62 @@ void main() {
       (await store.loadDailyPlan(profile.ownerScope, '2026-09-08')).planName,
       'Accepted',
     );
+  });
+
+  test('offline totals use recorded days while 7 and 30 exclude older sessions',
+      () async {
+    final owner = (await store.getOrCreateLocalProfile()).ownerScope;
+    final now = DateTime.now();
+    String day(int ago) => DateTime(now.year, now.month, now.day - ago)
+        .toIso8601String()
+        .substring(0, 10);
+    final db = await databaseFactoryFfi.openDatabase(
+        '${tempDirectory.path}${Platform.pathSeparator}offline.db');
+    for (final age in [0, 6, 7, 29, 30, 800, -1]) {
+      final date = day(age);
+      await db.insert('local_focus_session', {
+        'owner_scope': owner,
+        'session_id': age + 10,
+        'start_time': '${date}T09:00:00',
+        'planned_end_time': '${date}T09:10:00',
+        'elapsed_seconds': 600,
+        'updated_at': date,
+        'completed_pomodoro_count': 1,
+      });
+      final key = 'sample/1/$date';
+      await db.insert('local_pomodoro_study', {
+        'owner_scope': owner,
+        'record_key': key,
+        'snapshot': jsonEncode({
+          'recordKey': key, 'startMs': 0, 'endMs': 120000, 'studyMs': 120000,
+          'creditedMs': 120000, 'completedRounds': 1,
+        }),
+      });
+    }
+    for (final age in [400, -2]) {
+      await store.saveDailyPlan(owner, TodayPlan.empty(day(age)).copyWith(
+        items: const [
+          TodayPlanItem(id: 1, title: 'Task', completed: true,
+              plannedMinutes: 10, actualMinutes: 10,
+              startSlot: null, endSlot: null, sortOrder: 0),
+        ],
+      ));
+    }
+    for (final (range, count) in [(7, 2), (30, 4), (0, 6)]) {
+      final value = await store.loadStatsOverview(owner, days: range);
+      expect(value.rangeDays, range);
+      expect(value.totalStudyDurationMinutes, count * 12);
+      expect(value.totalPomodoroCompleted, count * 2);
+      expect(value.activePlanDays, range == 0 ? 1 : 0);
+      expect(value.trend, hasLength(range == 0 ? 7 : range));
+      expect(value.trend.last.date, day(0));
+      if (range == 0) {
+        expect(value.trend.first.label, day(800));
+        expect(value.planCompletionRate, 100);
+      }
+    }
+    expect((await store.loadStatsOverview('local:other', days: 0)).trend, isEmpty);
+    await expectLater(store.loadStatsOverview(owner, days: -1), throwsArgumentError);
   });
 
   test('derives offline statistics from local plans without cloud data',

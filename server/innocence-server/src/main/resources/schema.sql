@@ -336,6 +336,22 @@ CREATE TABLE IF NOT EXISTS daily_plan_revision
     PRIMARY KEY(user_id, plan_date)
 );
 
+CREATE TABLE IF NOT EXISTS daily_completion_operation
+(
+    user_id BIGINT NOT NULL,
+    operation_id CHAR(36) NOT NULL,
+    plan_date DATE NOT NULL,
+    item_id BIGINT NOT NULL,
+    completed TINYINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    previous_id CHAR(36) NULL,
+    outcome VARCHAR(16) NOT NULL,
+    applied_revision BIGINT NOT NULL,
+    update_time DATETIME(6) NOT NULL,
+    PRIMARY KEY (user_id, operation_id),
+    KEY idx_item_completion (user_id, item_id, outcome, applied_revision)
+);
+
 CREATE TABLE IF NOT EXISTS assistant_document
 (
     user_id BIGINT NOT NULL,
@@ -544,6 +560,19 @@ SET @pomodoro_study_sql = (
 PREPARE pomodoro_study_stmt FROM @pomodoro_study_sql;
 EXECUTE pomodoro_study_stmt;
 DEALLOCATE PREPARE pomodoro_study_stmt;
+
+-- Also used by team lifetime totals without fetching the wide timer rows.
+SET @timer_stats_index_sql = (
+    SELECT IF(EXISTS(
+        SELECT 1 FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'study_timer_record'
+          AND INDEX_NAME = 'idx_timer_stats_range'
+    ), 'SELECT 1',
+    'ALTER TABLE study_timer_record ADD INDEX idx_timer_stats_range (user_id, status, actual_end_time, create_time, duration_seconds, completed_pomodoro_count), ALGORITHM=INPLACE, LOCK=NONE')
+);
+PREPARE timer_stats_index_stmt FROM @timer_stats_index_sql;
+EXECUTE timer_stats_index_stmt;
+DEALLOCATE PREPARE timer_stats_index_stmt;
 
 SET @study_timer_paused_at_sql = (
     SELECT IF(

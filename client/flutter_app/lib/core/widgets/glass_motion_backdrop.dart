@@ -21,7 +21,10 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
     with WidgetsBindingObserver {
   final _scene = GlassLightScene();
   final _clock = Stopwatch();
+  final _beams = _AndroidBeams();
+  bool _memoryPressure = false;
   Timer? _timer;
+  int? _motionFrame;
   Size _size = Size.zero;
   bool _foreground = true;
   bool _reduceMotion = false;
@@ -37,11 +40,13 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final previousPixelRatio = _pixelRatio;
-    _pixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1;
-    _reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final wasMoving = !_reduceMotion;
+    _pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _syncMotion();
-    if (_reduceMotion ||
-        (!_useOriginalAndroidLights && previousPixelRatio != _pixelRatio)) {
+    if ((_reduceMotion && wasMoving) ||
+        (previousPixelRatio != _pixelRatio &&
+            (_reduceMotion || !_useOriginalAndroidLights))) {
       _renderScene();
     }
   }
@@ -56,16 +61,38 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
     if (!_foreground ||
         _reduceMotion ||
         !TickerMode.valuesOf(context).enabled) {
-      _timer?.cancel();
-      _timer = null;
-      _clock.stop();
+      _stopMotion();
       return;
     }
     if (_timer != null) return;
     _clock.start();
     _timer = Timer.periodic(const Duration(milliseconds: 33), (_) {
-      if (mounted) _renderScene();
+      // A delayed frame only needs the latest light positions. Do not
+      // allocate intermediate textures while waiting for the display.
+      _motionFrame ??= WidgetsBinding.instance.scheduleFrameCallback((_) {
+        _motionFrame = null;
+        if (mounted && _timer != null) _renderScene();
+      });
     });
+  }
+
+  void _stopMotion() {
+    _timer?.cancel();
+    _timer = null;
+    final pending = _motionFrame;
+    if (pending != null) {
+      WidgetsBinding.instance.cancelFrameCallbackWithId(pending);
+      _motionFrame = null;
+    }
+    _clock.stop();
+    _beams.clear();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _memoryPressure = true;
+    _beams.clear();
+    _scene.panelShadow.clear();
   }
 
   void _renderScene() {
@@ -76,7 +103,15 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
         : math.min(_pixelRatio, 2048 / longestSide);
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder)..scale(scale);
-    _paintLights(canvas, _size, _reduceMotion ? 0 : _clock.elapsedMilliseconds);
+    // Only cache textures for a moving, phone-sized Android viewport.
+    // Static and downscaled scenes keep the original one-pass rendering.
+    final reuse = _useOriginalAndroidLights &&
+        !_memoryPressure &&
+        _timer != null &&
+        scale == 1 &&
+        _size.shortestSide <= 640;
+    _paintLights(canvas, _size, _reduceMotion ? 0 : _clock.elapsedMilliseconds,
+        beams: reuse ? _beams : null);
     final picture = recorder.endRecording();
     final image = picture.toImageSync(math.max(1, (_size.width * scale).ceil()),
         math.max(1, (_size.height * scale).ceil()));
@@ -86,7 +121,7 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _stopMotion();
     WidgetsBinding.instance.removeObserver(this);
     _scene.dispose();
     super.dispose();
@@ -101,6 +136,7 @@ class _GlassMotionBackdropState extends State<GlassMotionBackdrop>
               color: const Color(0xFF03042C), child: widget.child);
         }
         if (_size != size) {
+          _beams.clear();
           _size = size;
           if (!_layoutPending) {
             _layoutPending = true;
@@ -153,7 +189,40 @@ double _ease(int elapsed, int duration) {
 
 double _lerp(double a, double b, double t) => a + (b - a) * t;
 
-void _paintLights(Canvas canvas, Size size, int elapsed) {
+// Blurring is invariant in a beam's own coordinates. Keep three decorative
+// images per active viewport, never any of the widgets painted over them.
+class _AndroidBeams {
+  final _images = <(Size, Gradient, double), ui.Image>{};
+
+  void paint(Canvas canvas, Size size, Gradient gradient, double sigma,
+      void Function(Canvas) draw) {
+    final bounds = Rect.fromCenter(
+            center: Offset.zero, width: size.width, height: size.height)
+        .inflate(sigma * 4);
+    final origin = bounds.topLeft;
+    final image = _images.putIfAbsent((size, gradient, sigma), () {
+      final recorder = ui.PictureRecorder();
+      draw(Canvas(recorder)..translate(-origin.dx, -origin.dy));
+      final picture = recorder.endRecording();
+      try {
+        return picture.toImageSync(bounds.width.ceil(), bounds.height.ceil());
+      } finally {
+        picture.dispose();
+      }
+    });
+    canvas.drawImage(image, origin, Paint()..filterQuality = FilterQuality.low);
+  }
+
+  void clear() {
+    for (final image in _images.values) {
+      image.dispose();
+    }
+    _images.clear();
+  }
+}
+
+void _paintLights(Canvas canvas, Size size, int elapsed,
+    {_AndroidBeams? beams}) {
   final w = size.width;
   final h = size.height;
   final desktop = AppConfig.capabilities.usesPcLayout;
@@ -185,97 +254,13 @@ void _paintLights(Canvas canvas, Size size, int elapsed) {
     canvas.translate(center.dx, center.dy);
     canvas.rotate(angle * math.pi / 180);
     canvas.scale(scale);
-    final rect = Rect.fromCenter(
-        center: Offset.zero,
-        width: dimensions.width,
-        height: dimensions.height);
-    final paint = Paint();
-    if (_useOriginalAndroidLights) {
-      paint.imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
-    }
-    if (desktop) {
-      paint.colorFilter = const ColorFilter.matrix([
-        1.197,
-        -.179,
-        -.018,
-        0,
-        0,
-        -.053,
-        1.071,
-        -.018,
-        0,
-        0,
-        -.053,
-        -.179,
-        1.232,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-      ]);
-    }
-    final featherBounds = rect.inflate(sigma * 3);
-    canvas.saveLayer(
-        _useOriginalAndroidLights ? rect.inflate(sigma * 4) : featherBounds,
-        paint);
-    if (gradient is RadialGradient) {
-      canvas.save();
-      canvas.scale(dimensions.width / dimensions.height, 1);
-      final circle = Rect.fromCircle(
-          center: Offset.zero,
-          radius:
-              dimensions.height / 2 + (_useOriginalAndroidLights ? 0 : sigma));
-      canvas.drawOval(circle, Paint()..shader = gradient.createShader(circle));
-      canvas.restore();
-    } else if (_useOriginalAndroidLights) {
-      canvas.drawOval(rect, Paint()..shader = gradient.createShader(rect));
+    void draw(Canvas target) =>
+        _paintBeam(target, dimensions, gradient, sigma, desktop);
+    if (beams == null) {
+      draw(canvas);
     } else {
-      canvas.drawRect(
-          featherBounds,
-          Paint()
-            ..isAntiAlias = false
-            ..shader = gradient.createShader(rect));
-      // A continuous Gaussian-profile mask gives the ellipse a soft edge at
-      // the actual texture resolution. Large ImageFilter.blur kernels can be
-      // reduced to coarse tiles by the HarmonyOS renderer before upscaling.
-      final radius = dimensions.height / 2;
-      final outerRadius = radius + sigma * 3;
-      final stops = <double>[0];
-      final colors = <Color>[Colors.white];
-      const samples = [
-        (-3.0, .99865),
-        (-2.0, .97725),
-        (-1.0, .84134),
-        (0.0, .5),
-        (1.0, .15866),
-        (2.0, .02275),
-      ];
-      for (final (distance, opacity) in samples) {
-        final stop = (radius + distance * sigma) / outerRadius;
-        if (stop > 0 && stop < 1) {
-          stops.add(stop);
-          colors.add(Colors.white.withValues(alpha: opacity));
-        }
-      }
-      stops.add(1);
-      colors.add(Colors.transparent);
-      canvas.save();
-      canvas.scale(featherBounds.width / featherBounds.height, 1);
-      final maskBounds =
-          Rect.fromCircle(center: Offset.zero, radius: outerRadius);
-      canvas.drawRect(
-          maskBounds.inflate(2),
-          Paint()
-            ..isAntiAlias = false
-            ..blendMode = BlendMode.dstIn
-            ..shader = RadialGradient(colors: colors, stops: stops)
-                .createShader(maskBounds));
-      canvas.restore();
+      beams.paint(canvas, dimensions, gradient, sigma, draw);
     }
-    canvas.restore();
     canvas.restore();
   }
 
@@ -357,4 +342,97 @@ void _paintLights(Canvas canvas, Size size, int elapsed) {
       gradient: const RadialGradient(
           colors: [Color(0xDC2D2CFF), Color(0xB3172090), Color(0x00172090)],
           stops: [0, .38, .72]));
+}
+
+void _paintBeam(Canvas canvas, Size dimensions, Gradient gradient, double sigma,
+    bool desktop) {
+  final rect = Rect.fromCenter(
+      center: Offset.zero, width: dimensions.width, height: dimensions.height);
+  final paint = Paint();
+  if (_useOriginalAndroidLights) {
+    paint.imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+  }
+  if (desktop) {
+    paint.colorFilter = const ColorFilter.matrix([
+      1.197,
+      -.179,
+      -.018,
+      0,
+      0,
+      -.053,
+      1.071,
+      -.018,
+      0,
+      0,
+      -.053,
+      -.179,
+      1.232,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ]);
+  }
+  final featherBounds = rect.inflate(sigma * 3);
+  canvas.saveLayer(
+      _useOriginalAndroidLights ? rect.inflate(sigma * 4) : featherBounds,
+      paint);
+  if (gradient is RadialGradient) {
+    canvas.save();
+    canvas.scale(dimensions.width / dimensions.height, 1);
+    final circle = Rect.fromCircle(
+        center: Offset.zero,
+        radius:
+            dimensions.height / 2 + (_useOriginalAndroidLights ? 0 : sigma));
+    canvas.drawOval(circle, Paint()..shader = gradient.createShader(circle));
+    canvas.restore();
+  } else if (_useOriginalAndroidLights) {
+    canvas.drawOval(rect, Paint()..shader = gradient.createShader(rect));
+  } else {
+    canvas.drawRect(
+        featherBounds,
+        Paint()
+          ..isAntiAlias = false
+          ..shader = gradient.createShader(rect));
+    // A continuous Gaussian-profile mask gives the ellipse a soft edge at
+    // the actual texture resolution. Large ImageFilter.blur kernels can be
+    // reduced to coarse tiles by the HarmonyOS renderer before upscaling.
+    final radius = dimensions.height / 2;
+    final outerRadius = radius + sigma * 3;
+    final stops = <double>[0];
+    final colors = <Color>[Colors.white];
+    const samples = [
+      (-3.0, .99865),
+      (-2.0, .97725),
+      (-1.0, .84134),
+      (0.0, .5),
+      (1.0, .15866),
+      (2.0, .02275),
+    ];
+    for (final (distance, opacity) in samples) {
+      final stop = (radius + distance * sigma) / outerRadius;
+      if (stop > 0 && stop < 1) {
+        stops.add(stop);
+        colors.add(Colors.white.withValues(alpha: opacity));
+      }
+    }
+    stops.add(1);
+    colors.add(Colors.transparent);
+    canvas.save();
+    canvas.scale(featherBounds.width / featherBounds.height, 1);
+    final maskBounds =
+        Rect.fromCircle(center: Offset.zero, radius: outerRadius);
+    canvas.drawRect(
+        maskBounds.inflate(2),
+        Paint()
+          ..isAntiAlias = false
+          ..blendMode = BlendMode.dstIn
+          ..shader = RadialGradient(colors: colors, stops: stops)
+              .createShader(maskBounds));
+    canvas.restore();
+  }
+  canvas.restore();
 }
