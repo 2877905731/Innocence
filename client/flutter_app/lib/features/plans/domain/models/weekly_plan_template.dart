@@ -17,6 +17,41 @@ class WeeklyPlanTemplate {
   final int totalPlannedMinutes;
   final List<TodayPlanItem> items;
 
+  // Only the arrangement is reusable. Task identity and progress are per day.
+  TodayPlan? draftFor(TodayPlan day) {
+    if (items.isEmpty || itemCount != items.length) return null;
+    final slots = <int>{};
+    final tasks = <TodayPlanItem>[];
+    for (final item in items) {
+      if (item.title.trim().isEmpty || item.plannedMinutes < 0) return null;
+      final start = item.startSlot;
+      final end = item.endSlot;
+      if (start != null || end != null) {
+        if (start == null ||
+            end == null ||
+            start < 0 ||
+            end > 48 ||
+            start >= end) {
+          return null;
+        }
+        for (var slot = start; slot < end; slot++) {
+          if (!slots.add(slot)) return null;
+        }
+      }
+      tasks.add(TodayPlanItem(
+        id: 0,
+        title: item.title,
+        completed: false,
+        actualMinutes: 0,
+        plannedMinutes: item.plannedMinutes,
+        startSlot: start,
+        endSlot: end,
+        sortOrder: tasks.length,
+      ));
+    }
+    return day.copyWith(planName: sourcePlanName, items: tasks);
+  }
+
   factory WeeklyPlanTemplate.fromJson(Map<String, dynamic> json) {
     final itemJson = json['items'] as List<dynamic>? ?? const [];
     final items = itemJson

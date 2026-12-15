@@ -583,60 +583,81 @@ class _DailyBreakdownCardState extends State<_DailyBreakdownCard>
   @override
   bool get wantKeepAlive => _expanded;
 
+  void _toggle() {
+    setState(() => _expanded = !_expanded);
+    updateKeepAlive();
+    if (!_expanded) {
+      // The footer may be several screens below the first day.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Scrollable.ensureVisible(context,
+              alignmentPolicy:
+                  ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+        }
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final days = widget.overview.trend;
+    Widget dayAt(int index) {
+      final day = days[days.length - 1 - index];
+      return _DayBreakdownTile(
+        key: ValueKey('stats-day-${day.date}'),
+        point: day,
+        metric: widget.metric,
+      );
+    }
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Semantics(
-          expanded: _expanded,
-          child: TextButton(
-            key: const ValueKey('stats-daily-toggle'),
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              minimumSize: const Size.fromHeight(48),
-            ),
-            onPressed: () {
-              setState(() => _expanded = !_expanded);
-              updateKeepAlive();
-            },
-            child: Row(children: [
-              Expanded(
-                child: Text(_text(context, '每日拆解', 'Daily breakdown'),
-                    style: Theme.of(context).textTheme.titleLarge),
-              ),
-              const SizedBox(width: 8),
-              Text(_expanded
-                  ? _text(context, '收起', 'Collapse')
-                  : _text(context, '展开', 'Expand')),
-              const SizedBox(width: 4),
-              Icon(_expanded ? Icons.expand_less : Icons.expand_more),
-            ]),
+        Row(children: [
+          Expanded(
+            child: Text(_text(context, '每日解析', 'Daily breakdown'),
+                style: Theme.of(context).textTheme.titleLarge),
           ),
-        ),
-        if (_expanded) ...[
-          const SizedBox(height: 12),
-          if (days.isEmpty)
-            _EmptyStateCard(
-              title: _text(context, '暂时还没有每日数据', 'No daily data yet'),
-              description: _text(context, '有学习、计划或签到记录后会显示在这里。',
-                  'Study, plans and check-ins will appear here.'),
-            )
-          else
-            _RecordPages(
-              count: days.length,
-              item: (index) {
-                final day = days[days.length - 1 - index];
-                return _DayBreakdownTile(
-                  key: ValueKey('stats-day-${day.date}'),
-                  point: day,
-                  metric: widget.metric,
-                );
-              },
+          if (_expanded && days.length > 1)
+            IconButton(
+              key: const ValueKey('stats-daily-collapse'),
+              tooltip: _text(context, '收起每日解析', 'Collapse daily breakdown'),
+              onPressed: _toggle,
+              icon: const Icon(Icons.keyboard_double_arrow_up_rounded),
             ),
-        ],
+        ]),
+        const SizedBox(height: 14),
+        if (days.isEmpty)
+          _EmptyStateCard(
+            title: _text(context, '暂时还没有每日数据', 'No daily data yet'),
+            description: _text(context, '有学习、计划或签到记录后会显示在这里。',
+                'Study, plans and check-ins will appear here.'),
+          )
+        else if (_expanded)
+          _RecordPages(count: days.length, item: dayAt)
+        else
+          dayAt(0),
+        if (days.length > 1)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: Semantics(
+              expanded: _expanded,
+              child: TextButton.icon(
+                key: const ValueKey('stats-daily-toggle'),
+                style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48), iconSize: 24),
+                onPressed: _toggle,
+                iconAlignment: IconAlignment.end,
+                icon: Icon(_expanded
+                    ? Icons.keyboard_double_arrow_up_rounded
+                    : Icons.keyboard_double_arrow_down_rounded),
+                label: Text(_expanded
+                    ? _text(context, '收起', 'Collapse')
+                    : _text(context, '展开', 'Expand')),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -1058,79 +1079,89 @@ class _DayBreakdownTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = _trendMetricColor(metric);
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+    final theme = Theme.of(context);
+    final values = [
+      (
+        _text(context, '学习时长', 'Study'),
+        _formatCompactMinutes(context, point.studyDurationMinutes),
+        _TrendMetric.study
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(
-                  color: accent,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  point.label == point.date
-                      ? point.date
-                      : '${point.label}  |  ${point.date}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              Text(
-                _headlineMetric(context, point, metric),
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurface,
-                    ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _MiniPill(
-                  label: _text(context, '学习', 'Study'),
-                  value: _formatMinutes(context, point.studyDurationMinutes)),
-              _MiniPill(
-                  label: _text(context, '番茄', 'Pomodoro'),
-                  value: '${point.pomodoroCompletedCount}'),
-              _MiniPill(
-                label: _text(context, '计划', 'Plan'),
-                value: '${point.planCompletedCount}/${point.planTotalCount}',
-              ),
-              _MiniPill(
-                  label: _text(context, '完成率', 'Completion'),
-                  value: '${point.planCompletionRate}%'),
-              _MiniPill(
-                  label: _text(context, '签到', 'Check-in'),
-                  value: '${point.checkInSuccessRate}%'),
-              _MiniPill(
-                  label: _text(context, '失败', 'Failures'),
-                  value: '${point.failedCheckInAttempts}'),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            _daySummary(context, point),
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-        ],
+      (
+        _text(context, '番茄', 'Pomodoros'),
+        '${point.pomodoroCompletedCount}',
+        null
       ),
+      (
+        _text(context, '已完成任务', 'Tasks done'),
+        '${point.planCompletedCount}/${point.planTotalCount}',
+        null
+      ),
+      (
+        _text(context, '完成率', 'Completion'),
+        '${point.planCompletionRate}%',
+        _TrendMetric.completion
+      ),
+      (
+        _text(context, '签到成功率', 'Check-in rate'),
+        '${point.checkInSuccessRate}%',
+        _TrendMetric.checkIn
+      ),
+      (
+        _text(context, '签到失败', 'Failed attempts'),
+        '${point.failedCheckInAttempts}',
+        _TrendMetric.failure
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          Text(point.date, style: theme.textTheme.titleMedium),
+          const SizedBox(width: 12),
+          const Expanded(child: Divider()),
+        ]),
+        const SizedBox(height: 16),
+        LayoutBuilder(builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final unit = MediaQuery.textScalerOf(context)
+                  .scale(isChineseLocale(context) ? 13 : 17) *
+              7;
+          final columns = width >= unit * 6
+              ? 6
+              : width >= unit * 3
+                  ? 3
+                  : 2;
+          return Wrap(
+            runSpacing: 16,
+            children: [
+              for (final (label, value, lens) in values)
+                SizedBox(
+                  width: width / columns,
+                  child: Column(
+                    children: [
+                      Text(value,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: lens == metric
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                            color: lens == metric
+                                ? theme.colorScheme.primary
+                                : null,
+                          )),
+                      const SizedBox(height: 4),
+                      Text(label,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        }),
+        const SizedBox(height: 16),
+        Text(_daySummary(context, point), style: theme.textTheme.bodyMedium),
+      ],
     );
   }
 }
@@ -1850,20 +1881,6 @@ String _trendAxisLabelLocalized(
   };
 }
 
-String _headlineMetric(
-  BuildContext context,
-  StatsTrendPoint point,
-  _TrendMetric metric,
-) {
-  return switch (metric) {
-    _TrendMetric.study =>
-      _formatCompactMinutes(context, point.studyDurationMinutes),
-    _TrendMetric.checkIn => '${point.checkInSuccessCount}',
-    _TrendMetric.completion => '${point.planCompletionRate}%',
-    _TrendMetric.failure => '${point.failedCheckInAttempts}',
-  };
-}
-
 String _teammateStageLabel(
   BuildContext context,
   String stageName,
@@ -2034,32 +2051,24 @@ String _trendValueLabel(BuildContext context, _TrendMetric metric, num value) {
 }
 
 String _daySummary(BuildContext context, StatsTrendPoint point) {
-  if (!point.hasPlan) {
-    return _text(
-      context,
-      '这一天没有检测到有效计划，因此图表主要反映的是自由学习或休息日状态。',
-      'No active plan was detected on this day, so the chart mostly reflects optional study activity or a rest day.',
-    );
-  }
   if (point.checkInSuccessCount > 0) {
-    return _text(
-      context,
-      '这一天已顺利完成，学习时长、计划完成率和签到结果都比较健康。',
-      'The planned day closed successfully. Study, completion, and check-in all landed in a healthy range.',
-    );
+    return _text(context, '成功签到 ${point.checkInSuccessCount} 次。',
+        'Successful check-ins: ${point.checkInSuccessCount}.');
   }
   if (point.failedCheckInAttempts > 0) {
-    return _text(
-      context,
-      '这一天的计划中出现了签到失败，当前行保留了当日完成度和学习时长，方便复盘。',
-      'A check-in attempt failed on this plan day. The row keeps the nearby completion and study context for review.',
-    );
+    return _text(context, '当日有签到失败记录，尚未成功签到。',
+        'No successful check-in after the recorded attempts.');
   }
-  return _text(
-    context,
-    '这一天有计划安排，但暂时还没有成功签到记录。',
-    'This was a plan day without a successful check-in record yet.',
-  );
+  if (!point.hasPlan) {
+    return _text(context, '当日没有安排计划。', 'No tasks were planned for this day.');
+  }
+  final remaining = point.planTotalCount - point.planCompletedCount;
+  if (remaining > 0) {
+    return _text(
+        context, '还有 $remaining 项任务未完成。', 'Tasks remaining: $remaining.');
+  }
+  return _text(context, '计划已完成，暂无成功签到记录。',
+      'All tasks completed. No successful check-in recorded.');
 }
 
 String _profileDisplayName(BuildContext context, UserProfile profile) {

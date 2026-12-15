@@ -170,7 +170,8 @@ class _SummaryLoader {
       case _Section.templates:
         return load(
             () => state._weeklyTemplates,
-            () => state._studyPlanApi.getDayTemplates(owner),
+            () => state._share(_Section.templates, 0,
+                () => state._studyPlanApi.getDayTemplates(owner)),
             (value) => state._weeklyTemplates = value);
       case _Section.month:
         return load(

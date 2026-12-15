@@ -393,6 +393,7 @@ class _InnocenceAppState extends State<InnocenceApp> {
                 onLoadTeamWorkspaceSnapshot:
                     widget.sessionController.loadTeamWorkspaceSnapshot,
                 onSaveTodayPlan: widget.sessionController.saveFromEditor,
+                loadTodayArchives: widget.sessionController.loadTodayArchives,
                 readTodayDraft: widget.sessionController.readTodayDraft,
                 saveTodayDraft: widget.sessionController.saveTodayDraft,
                 onLoadPlanByDate: widget.sessionController.loadPlanByDate,

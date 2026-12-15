@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'plan_order_button.dart';
+import 'today_archives_dialog.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +35,7 @@ class TodayPlanEditorDialog extends StatefulWidget {
     this.recoveredDraft = false,
     this.onSaveArchive,
     this.onSaveAsArchive,
+    this.loadTodayArchives,
     this.archiveMode = false,
     this.lockPlanName = false,
   });
@@ -46,6 +48,7 @@ class TodayPlanEditorDialog extends StatefulWidget {
   final Future<bool> Function(TodayPlan plan)? onSaveArchive;
   final Future<bool> Function(String archiveName, TodayPlan plan)?
       onSaveAsArchive;
+  final LoadTodayArchives? loadTodayArchives;
   final bool archiveMode;
   final bool lockPlanName;
 
@@ -55,8 +58,8 @@ class TodayPlanEditorDialog extends StatefulWidget {
 
 class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
   late final TextEditingController _planNameController;
-  late final List<_EditablePlanBlock> _blocks;
-  late final List<_EditableFlexibleTask> _flexibleTasks;
+  final List<_EditablePlanBlock> _blocks = [];
+  final List<_EditableFlexibleTask> _flexibleTasks = [];
   final List<Object> _taskOrder = [];
 
   int? _pendingStartSlot;
@@ -85,26 +88,21 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
           : widget.initialPlan.planName,
     );
     _planNameController.addListener(_markDirty);
-    _blocks = widget.initialPlan.items
-        .where((item) => item.hasSchedule)
-        .indexed
-        .map(
-          (entry) => _EditablePlanBlock.fromTodayPlanItem(
-            entry.$2,
-            paletteIndex: entry.$1,
-          ),
-        )
-        .toList();
-    _flexibleTasks = widget.initialPlan.items
-        .where((item) => !item.hasSchedule)
-        .map(_EditableFlexibleTask.fromTodayPlanItem)
-        .toList();
-    var blockIndex = 0;
-    var flexibleIndex = 0;
-    for (final item in widget.initialPlan.items) {
-      _taskOrder.add(item.hasSchedule
-          ? _blocks[blockIndex++]
-          : _flexibleTasks[flexibleIndex++]);
+    _loadItems(widget.initialPlan.items);
+  }
+
+  void _loadItems(List<TodayPlanItem> items) {
+    for (final item in items) {
+      if (item.hasSchedule) {
+        final block = _EditablePlanBlock.fromTodayPlanItem(item,
+            paletteIndex: _blocks.length);
+        _blocks.add(block);
+        _taskOrder.add(block);
+      } else {
+        final task = _EditableFlexibleTask.fromTodayPlanItem(item);
+        _flexibleTasks.add(task);
+        _taskOrder.add(task);
+      }
     }
   }
 
@@ -118,14 +116,73 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
   @override
   void dispose() {
     _planNameController.dispose();
+    _clearItems();
+    super.dispose();
+  }
+
+  void _clearItems() {
     for (final block in _blocks) {
       block.dispose();
     }
     for (final task in _flexibleTasks) {
       task.dispose();
     }
-    super.dispose();
+    _blocks.clear();
+    _flexibleTasks.clear();
+    _taskOrder.clear();
   }
+
+  Future<void> _importArchive() async {
+    FocusScope.of(context).unfocus();
+    final draft = await showTodayArchives(
+      context,
+      load: widget.loadTodayArchives!,
+      day: _draftPlan(),
+      hasUnsavedChanges: _dirty,
+    );
+    if (!mounted || draft == null) return;
+    setState(() {
+      _dirty = true;
+      _pendingStartSlot = null;
+      _activeBlock = null;
+      _validationMessage = null;
+      _archiveSavedMessage = null;
+      _pendingArchiveName = null;
+      _planNameController.text =
+          draft.planName == 'Today' ? '' : draft.planName;
+      _clearItems();
+      _loadItems(draft.items);
+    });
+  }
+
+  bool get _showArchiveActions =>
+      !widget.archiveMode &&
+      (widget.loadTodayArchives != null || widget.onSaveAsArchive != null);
+
+  Widget _archiveActions({bool compact = false}) => Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (widget.loadTodayArchives != null)
+            TextButton.icon(
+              key: const ValueKey('today-plan-import-archive'),
+              onPressed: _saving ? null : _importArchive,
+              icon: const Icon(Icons.folder_open_outlined),
+              label: Text(compact
+                  ? _text('导入存档', 'Import archive')
+                  : _text('导入任务存档', 'Import task archive')),
+            ),
+          if (widget.onSaveAsArchive != null)
+            TextButton.icon(
+              key: const ValueKey('today-plan-save-as-archive'),
+              onPressed: _saving ? null : _saveAsArchive,
+              icon: const Icon(Icons.inventory_2_outlined),
+              label: Text(compact
+                  ? _text('保存为存档', 'Save as archive')
+                  : _text('保存当前安排为任务存档', 'Save current plan as archive')),
+            ),
+        ],
+      );
 
   void _handleSlotTap(int slot) {
     setState(() {
@@ -704,6 +761,13 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                       key: const ValueKey('android-plan-editor-scroll'),
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       children: [
+                        if (_showArchiveActions) ...[
+                          _archiveActions(compact: true),
+                          if (_archiveSavedMessage != null)
+                            Text(_archiveSavedMessage!,
+                                style: textTheme.bodySmall),
+                          const SizedBox(height: 8),
+                        ],
                         TextField(
                           controller: _planNameController,
                           enabled: !widget.lockPlanName && !_saving,
@@ -761,18 +825,6 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                                           Theme.of(context).colorScheme.error)),
                             ),
                           ),
-                        if (!widget.archiveMode &&
-                            widget.onSaveAsArchive != null)
-                          TextButton.icon(
-                            key: const ValueKey('today-plan-save-as-archive'),
-                            onPressed: _saving ? null : _saveAsArchive,
-                            icon: const Icon(Icons.inventory_2_outlined),
-                            label: Text(_text(
-                                '保存当前安排为任务存档', 'Save current plan as archive')),
-                          ),
-                        if (_archiveSavedMessage != null)
-                          Text(_archiveSavedMessage!,
-                              style: textTheme.bodySmall),
                         const SizedBox(height: 20),
                         _draftOrderButton(),
                         _SectionTitle(
@@ -934,21 +986,9 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                     ),
                     style: textTheme.bodyMedium,
                   ),
-                  if (!widget.archiveMode &&
-                      widget.onSaveAsArchive != null) ...[
+                  if (_showArchiveActions) ...[
                     const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        key: const ValueKey('today-plan-save-as-archive'),
-                        onPressed: _saving ? null : _saveAsArchive,
-                        icon: const Icon(Icons.inventory_2_outlined),
-                        label: Text(_text(
-                          '保存当前安排为任务存档',
-                          'Save current plan as archive',
-                        )),
-                      ),
-                    ),
+                    _archiveActions(compact: viewport.width < 620),
                     if (_archiveSavedMessage != null)
                       Text(
                         _archiveSavedMessage!,
@@ -1086,58 +1126,69 @@ class _TodayPlanEditorDialogState extends State<TodayPlanEditorDialog> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Row(
+                  OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    spacing: 12,
                     children: [
-                      if ((widget.onSave != null ||
-                          widget.onSaveResult != null))
-                        Text(
-                          _dirty
-                              ? _text('有未保存更改', 'Unsaved changes')
-                              : _savedAt == null
-                                  ? _text('尚未修改', 'No changes yet')
-                                  : _text(
-                                      '已保存于 ${_savedAt!.hour.toString().padLeft(2, '0')}:${_savedAt!.minute.toString().padLeft(2, '0')}',
-                                      'Saved at ${_savedAt!.hour.toString().padLeft(2, '0')}:${_savedAt!.minute.toString().padLeft(2, '0')}',
-                                    ),
-                          style: textTheme.bodySmall,
-                        ),
-                      if ((widget.onSave != null ||
-                          widget.onSaveResult != null))
-                        const SizedBox(width: 12),
-                      TextButton(
-                        onPressed: _pendingStartSlot == null
-                            ? null
-                            : () => setState(() {
-                                  _pendingStartSlot = null;
-                                  _validationMessage = null;
-                                }),
-                        child: Text(
-                          _text('取消当前选点', 'Clear current anchor'),
-                        ),
-                      ),
-                      const Spacer(),
-                      if (widget.onSaveLocal != null) _draftButton(),
-                      TextButton(
-                        onPressed: _saving ? null : _requestClose,
-                        child: Text(_text('关闭', 'Close')),
-                      ),
-                      const SizedBox(width: 12),
-                      ElevatedButton(
-                        key: const ValueKey('today-plan-save'),
-                        onPressed: _saving || !_dirty ? null : _save,
-                        child: _saving
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : Text(
-                                widget.archiveMode
-                                    ? _text('保存任务存档', 'Save task archive')
-                                    : _text('保存当天计划', 'Save daily plan'),
+                      Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          children: [
+                            if ((widget.onSave != null ||
+                                widget.onSaveResult != null))
+                              Text(
+                                _dirty
+                                    ? _text('有未保存更改', 'Unsaved changes')
+                                    : _savedAt == null
+                                        ? _text('尚未修改', 'No changes yet')
+                                        : _text(
+                                            '已保存于 ${_savedAt!.hour.toString().padLeft(2, '0')}:${_savedAt!.minute.toString().padLeft(2, '0')}',
+                                            'Saved at ${_savedAt!.hour.toString().padLeft(2, '0')}:${_savedAt!.minute.toString().padLeft(2, '0')}',
+                                          ),
+                                style: textTheme.bodySmall,
                               ),
-                      ),
+                            if (_pendingStartSlot != null ||
+                                viewport.width >= 620)
+                              TextButton(
+                                onPressed: _pendingStartSlot == null
+                                    ? null
+                                    : () => setState(() {
+                                          _pendingStartSlot = null;
+                                          _validationMessage = null;
+                                        }),
+                                child: Text(
+                                  _text('取消当前选点', 'Clear current anchor'),
+                                ),
+                              ),
+                          ]),
+                      Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (widget.onSaveLocal != null) _draftButton(),
+                            TextButton(
+                              onPressed: _saving ? null : _requestClose,
+                              child: Text(_text('关闭', 'Close')),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton(
+                              key: const ValueKey('today-plan-save'),
+                              onPressed: _saving || !_dirty ? null : _save,
+                              child: _saving
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : Text(
+                                      widget.archiveMode
+                                          ? _text('保存任务存档', 'Save task archive')
+                                          : _text('保存当天计划', 'Save daily plan'),
+                                    ),
+                            ),
+                          ]),
                     ],
                   ),
                 ],

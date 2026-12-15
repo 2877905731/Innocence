@@ -82,6 +82,7 @@ Widget androidHomeFixture({
       onRefresh: onRefresh ?? () async {},
       onLogout: () async {},
       onOpenPlanEditor: () async {},
+      onViewTodayArchives: () async {},
       onToggleTodayPlanItem: onToggleTodayPlanItem ?? (_, __) async {},
       onStartFocus: onStartFocus ?? () async {},
       onToggleFocusPause: onToggleFocusPause ?? () async {},

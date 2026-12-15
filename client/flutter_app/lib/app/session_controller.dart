@@ -401,6 +401,45 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  // A dialog outlives its HomePage snapshot. Resolve archives on opening it,
+  // including any just saved from this editor, and bind the read to its owner.
+  Future<List<WeeklyPlanTemplate>> Function() get loadTodayArchives {
+    final owner = _session;
+    final local = localOwnerScope;
+    return () async {
+      if (owner == null) {
+        if (!_disposed &&
+            isOffline &&
+            local != null &&
+            local == localOwnerScope) {
+          return _weeklyTemplates;
+        }
+        throw StateError('Local profile changed');
+      }
+      if (!_isCurrent(owner)) throw StateError('Session changed');
+      final before = _weeklyTemplates;
+      final epoch = _summaryEpoch;
+      final List<WeeklyPlanTemplate> archives;
+      try {
+        archives = await _share(
+            _Section.templates, 0, () => _studyPlanApi.getDayTemplates(owner));
+      } on ApiException catch (error) {
+        if (_isCurrent(owner) && epoch == _summaryEpoch) {
+          _summaryFailed(owner, error);
+        }
+        rethrow;
+      }
+      if (!_isCurrent(owner) || epoch != _summaryEpoch) {
+        throw StateError('Session changed');
+      }
+      if (identical(before, _weeklyTemplates)) {
+        _weeklyTemplates = archives;
+        notifyListeners();
+      }
+      return _weeklyTemplates;
+    };
+  }
+
   Future<TodayPlan?> Function()? get readTodayDraft {
     final owner = _session;
     if (owner == null || !_isCurrent(owner)) return null;
@@ -1162,11 +1201,13 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     if (isOffline && ownerScope != null) {
       var saved = false;
       await _runBusyAction(() async {
-        _weeklyTemplates = await _offlineStore.saveDayTemplate(
+        final templates = await _offlineStore.saveDayTemplate(
           ownerScope,
           templateName: templateName,
           sourcePlan: sourcePlan,
         );
+        if (!isOffline || localOwnerScope != ownerScope) return;
+        _weeklyTemplates = templates;
         saved = true;
         _bannerMessage = _message(
           '任务存档已保存在本机。',
@@ -1190,6 +1231,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         templateName: templateName,
         sourcePlan: sourcePlan,
       );
+      if (!_isCurrent(currentSession)) return;
+      _reads.remove((_Section.templates, 0));
       _weeklyTemplates = templates;
       saved = true;
       _bannerMessage = resolvedSuccessMessage;
@@ -1203,8 +1246,10 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
     final ownerScope = localOwnerScope;
     if (isOffline && ownerScope != null) {
       await _runBusyAction(() async {
-        _weeklyTemplates =
+        final templates =
             await _offlineStore.deleteDayTemplate(ownerScope, templateId);
+        if (!isOffline || localOwnerScope != ownerScope) return;
+        _weeklyTemplates = templates;
         _bannerMessage = _message(
           '任务存档已从本机删除。',
           'Task archive deleted from this device.',
@@ -1226,6 +1271,8 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         currentSession,
         templateId: templateId,
       );
+      if (!_isCurrent(currentSession)) return;
+      _reads.remove((_Section.templates, 0));
       _weeklyTemplates = templates;
       _bannerMessage = _message('任务存档已删除。', 'Task archive deleted.');
     },
@@ -2177,7 +2224,9 @@ class SessionController extends ChangeNotifier with WidgetsBindingObserver {
         args['independent'] is! bool ||
         _disposed ||
         _isBusy ||
-        pomodoro.busy ||
+        // Restoring an unrelated pomodoro must not swallow a focus card tap.
+        // Focus changes already serialize writes through checkpoint().
+        (args['independent'] == true && pomodoro.busy) ||
         _focusOwner == null) {
       return;
     }

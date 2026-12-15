@@ -34,6 +34,7 @@ StatsOverview _overview(int days) {
 
 Widget _host({
   required Future<StatsOverview?> Function(int days) load,
+  StatsOverview? initial,
   AppVisualTheme theme = AppVisualTheme.minimalism,
   bool english = false,
   double scale = 1,
@@ -54,7 +55,7 @@ Widget _host({
               localProfileId: 'demo',
               nickname: 'Demo',
               timezone: 'Asia/Shanghai'),
-          initialOverview: _overview(7),
+          initialOverview: initial ?? _overview(7),
           onLoadStatsOverview: ({int days = 7}) => load(days),
           onDeleteFailureRecord: (_) async => true,
           onRemindTeammate: (_) async => true,
@@ -76,8 +77,7 @@ Future<void> _reveal(WidgetTester tester, Finder item,
 }
 
 void main() {
-  testWidgets(
-      'Chinese phone pairs all-time totals and starts each range closed',
+  testWidgets('Chinese phone previews only the latest date on every range',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -94,19 +94,40 @@ void main() {
     expect(find.text('80 小时'), findsOneWidget);
     await _reveal(tester, _toggle);
     expect(find.text('展开'), findsOneWidget);
+    expect(find.text('每日解析'), findsOneWidget);
+    expect(_row('2026-12-14'), findsOneWidget);
+    expect(_row('2026-12-13'), findsNothing);
+    expect(tester.getTopLeft(_toggle).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(_row('2026-12-14')).dy));
+    expect(tester.getCenter(_toggle).dx,
+        greaterThan(tester.getCenter(_row('2026-12-14')).dx));
+    expect(
+        find.byIcon(Icons.keyboard_double_arrow_down_rounded), findsOneWidget);
     await tester.tap(_toggle);
     await tester.pumpAndSettle();
     expect(_row('2026-12-14'), findsOneWidget);
+    expect(_row('2026-12-13'), findsOneWidget);
+    await _reveal(tester, _toggle);
+    expect(find.byIcon(Icons.keyboard_double_arrow_up_rounded), findsWidgets);
+    await tester.tap(_toggle);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(_row('2026-12-14')).dy, greaterThan(0));
+    expect(tester.getBottomLeft(_row('2026-12-14')).dy, lessThan(844));
+    expect(_toggle.hitTestable(), findsOneWidget);
+    expect(_row('2026-12-13'), findsNothing);
+    await tester.tap(_toggle);
+    await tester.pumpAndSettle();
     await _reveal(tester, _range(7), up: true);
     await tester.tap(_range(7));
     await tester.pumpAndSettle();
     await _reveal(tester, _toggle);
     expect(find.text('展开'), findsOneWidget);
-    expect(_row('2026-12-14'), findsNothing);
+    expect(_row('2026-12-14'), findsOneWidget);
+    expect(_row('2026-12-13'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('all time uses all dates and daily rows are opt-in and paged',
+  testWidgets('all time paginates and returns to the latest day on collapse',
       (tester) async {
     tester.view.physicalSize = const Size(1120, 900);
     tester.view.devicePixelRatio = 1;
@@ -124,19 +145,27 @@ void main() {
     expect(find.text('400'), findsWidgets);
     await _reveal(tester, _toggle);
     expect(find.text('展开'), findsOneWidget);
-    expect(_row('2026-12-14'), findsNothing);
+    expect(_row('2026-12-14'), findsOneWidget);
+    expect(_row('2026-12-13'), findsNothing);
     await tester.tap(_toggle);
     await tester.pumpAndSettle();
     expect(_row('2026-12-14'), findsOneWidget);
     expect(_row('2026-12-08'), findsOneWidget);
     expect(_row('2026-12-07'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('stats-daily-collapse')));
+    await tester.pumpAndSettle();
+    expect(_row('2026-12-08'), findsNothing);
+    await tester.tap(_toggle);
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('下一页').first);
     await tester.pumpAndSettle();
     expect(_row('2026-12-07'), findsOneWidget);
     expect(_row('2026-12-14'), findsNothing);
+    await _reveal(tester, _toggle);
     await tester.tap(_toggle);
     await tester.pumpAndSettle();
     expect(_row('2026-12-07'), findsNothing);
+    expect(_row('2026-12-14'), findsOneWidget);
     await tester.tap(_toggle);
     await tester.pumpAndSettle();
     await _reveal(tester, _range(30), up: true);
@@ -144,7 +173,8 @@ void main() {
     await tester.pumpAndSettle();
     await _reveal(tester, _toggle);
     expect(find.text('展开'), findsOneWidget);
-    expect(_row('2026-12-14'), findsNothing);
+    expect(_row('2026-12-14'), findsOneWidget);
+    expect(_row('2026-12-13'), findsNothing);
     expect(requests, [0, 30]);
     expect(tester.takeException(), isNull);
   });
@@ -172,12 +202,33 @@ void main() {
     expect(tester.widget<ChoiceChip>(_range(0)).selected, isTrue);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await _reveal(tester, _toggle);
-    expect(find.text('No daily data yet'), findsNothing);
-    await tester.tap(_toggle);
-    await tester.pumpAndSettle();
+    await _reveal(tester, find.text('No daily data yet'));
     expect(find.text('No daily data yet'), findsOneWidget);
-    expect(find.text('Collapse'), findsOneWidget);
+    expect(_toggle, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a single historic date is visible without a disclosure control',
+      (tester) async {
+    await tester.pumpWidget(_host(
+      initial: StatsOverview.fromJson({
+        'rangeDays': 0,
+        'trend': [
+          {
+            'date': '2024-02-29',
+            'studyDurationMinutes': 85,
+            'failedCheckInAttempts': 2
+          }
+        ]
+      }),
+      load: (_) async => null,
+    ));
+    await tester.pumpAndSettle();
+    await _reveal(tester, _row('2024-02-29'));
+    expect(
+        find.descendant(of: _row('2024-02-29'), matching: find.text('1时25分')),
+        findsOneWidget);
+    expect(_toggle, findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

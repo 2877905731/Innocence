@@ -145,6 +145,11 @@ void main() {
     expect(controller.localOwnerScope, owner);
     expect(controller.monthPlanOverview.plannedDayCount, 2);
     expect(controller.weeklyTemplates.single.templateName, 'Study archive');
+    final forToday = (await controller.loadTodayArchives())
+        .single
+        .draftFor(controller.todayPlan)!;
+    expect(forToday.planDate, controller.todayPlan.planDate);
+    expect(forToday.items.single.title, 'Reusable');
     final restored = controller.annualPlanOverview.segments.single;
     expect(restored.startMonth, 2);
     expect(restored.endMonth, 12);
@@ -177,9 +182,16 @@ void main() {
       await directory.delete(recursive: true);
     });
     expect(await controller.saveAnnualSegment(_annual(2028)), false);
+    final signedOutRead = controller.loadTodayArchives;
     expect(await controller.saveTodayPlan(_plan('2028-02-07', 'Not saved')),
         false);
     await controller.enterOfflineMode();
+    await expectLater(signedOutRead(), throwsStateError);
+    // Even if all subsequent writes fail immediately, the initial timer
+    // restore must finish using the fixture database before teardown.
+    await Stream<void>.periodic(const Duration(milliseconds: 10))
+        .firstWhere((_) => !controller.pomodoro.busy)
+        .timeout(const Duration(seconds: 5));
     expect(
         await controller
             .saveAnnualSegment(_annual(2028).copyWith(startMonth: 0)),

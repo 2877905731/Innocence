@@ -56,6 +56,7 @@ class AndroidHomeShell extends StatefulWidget {
     required this.onRefresh,
     required this.onLogout,
     required this.onOpenPlanEditor,
+    required this.onViewTodayArchives,
     required this.onToggleTodayPlanItem,
     required this.onStartFocus,
     this.onConfigureFocusPomodoro,
@@ -94,6 +95,7 @@ class AndroidHomeShell extends StatefulWidget {
   final Future<void> Function() onRefresh;
   final Future<void> Function() onLogout;
   final Future<void> Function() onOpenPlanEditor;
+  final Future<void> Function() onViewTodayArchives;
   final Future<void> Function(int index, bool completed) onToggleTodayPlanItem;
   final Future<void> Function() onStartFocus;
   final ConfigureFocusPomodoro? onConfigureFocusPomodoro;
@@ -732,13 +734,23 @@ class _AndroidHomeShellState extends State<AndroidHomeShell>
           isBusy: widget.isBusy || widget.isSavingPlan,
           onSave: widget.planActions.reorderPlans),
       const SizedBox(height: 20),
-      FilledButton.icon(
-        onPressed: widget.isBusy || widget.isSavingPlan
-            ? null
-            : widget.onOpenPlanEditor,
-        icon: const Icon(Icons.edit_calendar_outlined),
-        label: Text(_text('编辑今日计划', 'Edit today’s plan')),
-      ),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        FilledButton.icon(
+          onPressed: widget.isBusy || widget.isSavingPlan
+              ? null
+              : widget.onOpenPlanEditor,
+          icon: const Icon(Icons.edit_calendar_outlined),
+          label: Text(_text('编辑今日计划', 'Edit today’s plan')),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('today-plan-view-archives'),
+          onPressed: widget.isBusy || widget.isSavingPlan
+              ? null
+              : widget.onViewTodayArchives,
+          icon: const Icon(Icons.folder_open_outlined),
+          label: Text(_text('查看任务存档', 'View task archives')),
+        ),
+      ]),
       const SizedBox(height: 16),
       if (plan.items.isEmpty)
         _sectionCard(

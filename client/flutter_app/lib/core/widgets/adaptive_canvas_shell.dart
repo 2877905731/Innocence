@@ -437,7 +437,10 @@ class _CommandBar extends StatelessWidget {
                     ),
                   ),
                   if (syncLabel != null) ...[
-                    _SyncStatus(palette: palette, label: syncLabel!),
+                    Tooltip(
+                      message: syncLabel!,
+                      child: _SyncStatus(palette: palette, label: syncLabel!),
+                    ),
                     const SizedBox(width: 10),
                   ],
                   if (onRefresh != null)
@@ -566,6 +569,7 @@ class _SyncStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      constraints: const BoxConstraints(maxWidth: 180),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
         color: palette.surface,
@@ -588,12 +592,16 @@ class _SyncStatus extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 7),
-          Text(
-            label,
-            style: TextStyle(
-              color: palette.muted,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],

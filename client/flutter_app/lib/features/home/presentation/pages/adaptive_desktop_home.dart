@@ -80,6 +80,7 @@ class AdaptiveDesktopHome extends StatefulWidget {
     required this.onToggleFocus,
     required this.onSubmitCheckIn,
     required this.onEditTodayPlan,
+    required this.onViewTodayArchives,
     required this.onToggleTodayPlanItem,
     required this.onOpenPlanDate,
     required this.onLoadMonthOverview,
@@ -137,6 +138,7 @@ class AdaptiveDesktopHome extends StatefulWidget {
   final Future<void> Function() onToggleFocus;
   final Future<void> Function() onSubmitCheckIn;
   final Future<void> Function() onEditTodayPlan;
+  final Future<void> Function() onViewTodayArchives;
   final Future<void> Function(int index, bool completed) onToggleTodayPlanItem;
   final Future<void> Function(String planDate) onOpenPlanDate;
   final Future<void> Function(String month) onLoadMonthOverview;
@@ -729,6 +731,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
             toggleBusy: widget.isBusy,
             density: spec.defaultDensity,
             onEdit: widget.onEditTodayPlan,
+            onViewArchives: widget.onViewTodayArchives,
             onToggle: widget.onToggleTodayPlanItem,
             onLoadAnnual: () =>
                 widget.onLoadAnnualOverview(DateTime.now().year),
@@ -945,6 +948,7 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
               toggleBusy: widget.isBusy,
               density: spec.defaultDensity,
               onEdit: widget.onEditTodayPlan,
+              onViewArchives: widget.onViewTodayArchives,
               onToggle: widget.onToggleTodayPlanItem,
               showHeaderAction: false,
             ),
@@ -979,8 +983,8 @@ class _AdaptiveDesktopHomeState extends State<AdaptiveDesktopHome>
                   ),
                   Text(
                     _text(
-                      '存档不绑定日期，可在长计划中重复套用。',
-                      'Archives are date-free and reusable in monthly plans.',
+                      '存档可导入今日计划，也可在月计划中批量套用。',
+                      'Import an archive into today’s plan or apply it to multiple dates in the monthly plan.',
                     ),
                     style: TextStyle(color: palette.muted, fontSize: 12),
                   ),
@@ -4110,6 +4114,7 @@ class _HomePlanTabs extends StatefulWidget {
     required this.toggleBusy,
     required this.density,
     required this.onEdit,
+    required this.onViewArchives,
     required this.onToggle,
     required this.onLoadAnnual,
     required this.onOpenAnnualBoard,
@@ -4124,6 +4129,7 @@ class _HomePlanTabs extends StatefulWidget {
   final bool toggleBusy;
   final ComponentPresentationDensity density;
   final Future<void> Function() onEdit;
+  final Future<void> Function() onViewArchives;
   final Future<void> Function(int index, bool completed) onToggle;
   final Future<void> Function() onLoadAnnual;
   final Future<void> Function() onOpenAnnualBoard;
@@ -4233,6 +4239,7 @@ class _HomePlanTabsState extends State<_HomePlanTabs> {
             toggleBusy: widget.toggleBusy,
             density: widget.density,
             onEdit: widget.onEdit,
+            onViewArchives: widget.onViewArchives,
             onToggle: widget.onToggle,
           )
         else
@@ -4334,6 +4341,7 @@ class _PlanPanel extends StatelessWidget {
     required this.toggleBusy,
     required this.density,
     required this.onEdit,
+    required this.onViewArchives,
     required this.onToggle,
     this.showHeaderAction = true,
   });
@@ -4346,6 +4354,7 @@ class _PlanPanel extends StatelessWidget {
   final bool toggleBusy;
   final ComponentPresentationDensity density;
   final Future<void> Function() onEdit;
+  final Future<void> Function() onViewArchives;
   final Future<void> Function(int index, bool completed) onToggle;
   final bool showHeaderAction;
 
@@ -4382,11 +4391,22 @@ class _PlanPanel extends StatelessWidget {
             actionLabel: showHeaderAction ? _text('编辑', 'Edit') : null,
             onAction: showHeaderAction && !isBusy ? onEdit : null,
           ),
-          PlanOrderButton(
-              order: PlanOrder.today(plan),
-              isChinese: isChinese,
-              isBusy: isBusy,
-              onSave: onReorderPlans),
+          Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                PlanOrderButton(
+                    order: PlanOrder.today(plan),
+                    isChinese: isChinese,
+                    isBusy: isBusy,
+                    onSave: onReorderPlans),
+                TextButton.icon(
+                  key: const ValueKey('today-plan-view-archives'),
+                  icon: const Icon(Icons.folder_open_outlined),
+                  onPressed: isBusy ? null : onViewArchives,
+                  label: Text(_text('查看任务存档', 'View task archives')),
+                ),
+              ]),
           const SizedBox(height: 16),
           if (palette.visualTheme == AppVisualTheme.minimalism)
             MinimalProgressRule(value: plan.completionRatio)

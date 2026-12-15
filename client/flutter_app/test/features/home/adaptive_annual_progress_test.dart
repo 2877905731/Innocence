@@ -128,6 +128,7 @@ void main() {
           onToggleFocus: () async {},
           onSubmitCheckIn: () async {},
           onEditTodayPlan: () async {},
+          onViewTodayArchives: () async {},
           onToggleTodayPlanItem: (index, completed) async {},
           onOpenPlanDate: (date) async {},
           onLoadMonthOverview: (month) async {},

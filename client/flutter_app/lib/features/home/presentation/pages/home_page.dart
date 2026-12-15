@@ -44,6 +44,7 @@ import 'package:innocence_flutter/features/plans/domain/models/month_plan_overvi
 import 'package:innocence_flutter/features/plans/domain/models/annual_plan_overview.dart';
 import 'package:innocence_flutter/features/plans/domain/models/week_plan_overview.dart';
 import 'package:innocence_flutter/features/plans/domain/models/weekly_plan_template.dart';
+import 'package:innocence_flutter/features/plans/presentation/widgets/today_archives_dialog.dart';
 import 'package:innocence_flutter/features/plans/presentation/widgets/today_plan_editor_dialog.dart';
 import 'package:innocence_flutter/features/plans/presentation/widgets/today_plan_panel.dart';
 import 'package:innocence_flutter/features/settings/domain/models/appearance_setting.dart';
@@ -453,6 +454,7 @@ class HomePage extends StatelessWidget {
     required this.onReportTeamChatMessage,
     required this.onLoadTeamWorkspaceSnapshot,
     required this.onSaveTodayPlan,
+    required this.loadTodayArchives,
     this.readTodayDraft,
     this.saveTodayDraft,
     required this.onLoadPlanByDate,
@@ -679,6 +681,7 @@ class HomePage extends StatelessWidget {
   }) onReportTeamChatMessage;
   final Future<TeamWorkspaceSnapshot?> Function() onLoadTeamWorkspaceSnapshot;
   final Future<bool> Function(TodayPlan plan) onSaveTodayPlan;
+  final LoadTodayArchives loadTodayArchives;
   final Future<TodayPlan?> Function()? readTodayDraft;
   final Future<bool> Function(TodayPlan)? saveTodayDraft;
   final Future<TodayPlan?> Function(String planDate) onLoadPlanByDate;
@@ -735,7 +738,8 @@ class HomePage extends StatelessWidget {
   final String? bannerMessage;
   final VoidCallback onClearBanner;
 
-  Future<void> _openEditor(BuildContext context) async {
+  Future<void> _openEditor(BuildContext context,
+      {bool fromArchive = false}) async {
     TodayPlan? draft;
     try {
       draft = await readTodayDraft?.call();
@@ -748,7 +752,17 @@ class HomePage extends StatelessWidget {
     if (!context.mounted) return;
     var initial = todayPlan;
     var recovered = false;
-    if (draft != null && draft.planDate == todayPlan.planDate) {
+    if (fromArchive) {
+      final imported = await showTodayArchives(
+        context,
+        load: loadTodayArchives,
+        day: todayPlan,
+        hasUnsavedChanges: draft?.planDate == todayPlan.planDate,
+      );
+      if (!context.mounted || imported == null) return;
+      initial = imported;
+      recovered = true;
+    } else if (draft != null && draft.planDate == todayPlan.planDate) {
       final changed = draft.dayRevision != todayPlan.dayRevision;
       final restore = await showThemedDialog<bool>(
           context: context,
@@ -784,6 +798,7 @@ class HomePage extends StatelessWidget {
         return TodayPlanEditorDialog(
           initialPlan: initial,
           recoveredDraft: recovered,
+          loadTodayArchives: loadTodayArchives,
           onSaveLocal: saveTodayDraft,
           onSaveResult: onSaveTodayPlan,
           onSaveAsArchive: onSavePlanAsWeeklyTemplate,
@@ -1126,6 +1141,7 @@ class HomePage extends StatelessWidget {
         onRefresh: onRefresh,
         onLogout: onLogout,
         onOpenPlanEditor: () => _openEditor(context),
+        onViewTodayArchives: () => _openEditor(context, fromArchive: true),
         monthPlanOverview: monthPlanOverview,
         annualPlanOverview: annualPlanOverview,
         planArchives: weeklyTemplates,
@@ -1195,6 +1211,7 @@ class HomePage extends StatelessWidget {
         onToggleFocus: onToggleFocusPause,
         onSubmitCheckIn: onSubmitCheckIn,
         onEditTodayPlan: () => _openEditor(context),
+        onViewTodayArchives: () => _openEditor(context, fromArchive: true),
         onToggleTodayPlanItem: onToggleTodayPlanItem,
         onOpenPlanDate: (planDate) => _openEditorForDate(context, planDate),
         onLoadMonthOverview: onLoadMonthOverview,

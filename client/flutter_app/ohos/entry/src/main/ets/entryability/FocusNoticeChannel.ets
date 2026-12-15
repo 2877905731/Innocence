@@ -1,10 +1,10 @@
 import { FlutterEngine, MethodCall, MethodChannel, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
-import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { common, wantAgent, WantAgent, Want } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { liveViewManager } from '@kit.LiveViewKit';
-import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { image } from '@kit.ImageKit';
@@ -19,6 +19,7 @@ interface FocusCapabilityReceipt {
 
 interface TimerControl {
   token: string;
+  finishToken: string;
   key: string;
   paused: boolean;
   stage: string;
@@ -38,7 +39,9 @@ export class FocusNoticeChannel implements MethodCallHandler {
   private lastReminderError = 0;
   private timerIcon?: image.PixelMap;
   private qaLiveRightsDenied = false;
-  private subscriber?: commonEventManager.CommonEventSubscriber;
+  private pauseIcon?: image.PixelMap;
+  private resumeIcon?: image.PixelMap;
+  private pendingActions = new Map<number, string>();
   private controls = new Map<number, TimerControl>();
 
   constructor(context: common.UIAbilityContext, engine: FlutterEngine) {
@@ -48,34 +51,39 @@ export class FocusNoticeChannel implements MethodCallHandler {
     hilog.info(0x0000, 'FocusNotice', 'Focus notification channel registered');
   }
 
-  private subscribeControls(): void {
-    if (this.subscriber) return;
-    const bundle = this.context.abilityInfo.bundleName;
-    const subscriber = commonEventManager.createSubscriberSync({
-      events: [bundle + '.TIMER_CONTROL'], publisherBundleName: bundle
-    });
-    commonEventManager.subscribe(subscriber, (error, event) => {
-      if (error || !event?.parameters) return;
-      const id = event.parameters['liveId'] as number;
-      const control = this.controls.get(id);
-      if (!control || event.parameters['token'] !== control.token) return;
-      const command = event.parameters['command'] as string;
-      if (command !== 'togglePause' && command !== 'finish') return;
-      const args = new Map<string, Object>();
-      args.set('command', command);
-      args.set('key', control.key);
-      args.set('paused', control.paused);
-      args.set('stage', control.stage);
-      args.set('cycle', control.cycle);
-      args.set('independent', id === 7317);
-      this.channel.invokeMethod('timerControl', args);
-    });
-    this.subscriber = subscriber;
+  // A cold start can deliver the Want before Flutter restores the signed-in
+  // timer. Only resolve an opaque action against a published, current snapshot.
+  handleTimerWant(want: Want): void {
+    if (want.action !== this.context.abilityInfo.bundleName + '.TIMER_CONTROL') return;
+    const id = want.parameters?.['liveId'];
+    const token = want.parameters?.['timerAction'];
+    if (typeof id !== 'number' || (id !== 7314 && id !== 7315 && id !== 7317) ||
+      typeof token !== 'string' || token.length !== 36) return;
+    this.pendingActions.set(id, token);
+    this.dispatchControl(id);
+  }
+
+  private dispatchControl(id: number): void {
+    const token = this.pendingActions.get(id);
+    const control = this.controls.get(id);
+    if (!token || !control) return;
+    this.pendingActions.delete(id);
+    const finish = control.paused && token === control.finishToken;
+    if (!finish && token !== control.token) return;
+    const args = new Map<string, Object>();
+    args.set('command', finish ? 'finish' : 'togglePause');
+    args.set('key', control.key);
+    args.set('paused', control.paused);
+    args.set('stage', control.stage);
+    args.set('cycle', control.cycle);
+    args.set('independent', id === 7317);
+    this.channel.invokeMethod('timerControl', args);
+    hilog.info(0x0000, 'FocusNotice', 'Live timer action dispatched');
   }
 
   detach(): void {
     this.controls.clear();
-    if (this.subscriber) commonEventManager.unsubscribe(this.subscriber);
+    this.pendingActions.clear();
     this.channel.setMethodCallHandler(null);
   }
 
@@ -276,7 +284,7 @@ export class FocusNoticeChannel implements MethodCallHandler {
     let liveResultCode = 0;
     try {
       liveResultCode = await this.showTimer(FocusNoticeChannel.LIVE_ID, paused ? remaining : seconds,
-        paused, chinese, click, title, chinese ? '专注' : 'Focus', '#FF24384B', key);
+        paused, chinese, title, chinese ? '专注' : 'Focus', '#FF24384B', key);
       if (liveResultCode !== 0) throw new Error('live_countdown_unavailable');
       this.lastLiveError = '';
       await this.cancelNotice(FocusNoticeChannel.RUNNING_ID);
@@ -505,6 +513,12 @@ export class FocusNoticeChannel implements MethodCallHandler {
 
   private async stopLiveView(id: number = FocusNoticeChannel.LIVE_ID): Promise<void> {
     this.controls.delete(id);
+    this.pendingActions.delete(id);
+    const store = await preferences.getPreferences(this.context, { name: 'timer_actions' });
+    if (await store.has(String(id))) {
+      await store.delete(String(id));
+      await store.flush();
+    }
     try { await liveViewManager.getActiveLiveView(id); } catch (_) { return; }
     // The getter includes default/invalid optional values and UINT_MAX sequence.
     // Send a fresh valid payload and explicitly end the capsule as well.
@@ -540,28 +554,67 @@ export class FocusNoticeChannel implements MethodCallHandler {
     await this.cancelNotice(independent ? 7318 : FocusNoticeChannel.POMODORO_SNAPSHOT_ID);
   }
 
-  private timerButton(id: number, token: string, command: string): Promise<WantAgent> {
+  private timerButton(id: number, token: string): Promise<WantAgent> {
     const bundle = this.context.abilityInfo.bundleName;
     return wantAgent.getWantAgent({
-      wants: [{ bundleName: bundle, action: bundle + '.TIMER_CONTROL',
-        parameters: { liveId: id, token, command } }],
-      operationType: wantAgent.OperationType.SEND_COMMON_EVENT,
-      requestCode: id * 2 + (command === 'finish' ? 1 : 0),
-      wantAgentFlags: [wantAgent.WantAgentFlags.CANCEL_PRESENT_FLAG]
+      wants: [{ bundleName: bundle, abilityName: 'EntryAbility', action: bundle + '.TIMER_CONTROL',
+        parameters: { liveId: id, timerAction: token } }],
+      operationType: wantAgent.OperationType.START_ABILITY,
+      requestCode: parseInt(token.slice(0, 7), 16),
+      wantAgentFlags: [wantAgent.WantAgentFlags.CONSTANT_FLAG]
     });
   }
 
+  // Pickup requires a picture. Use the entire primary card as its touch target.
+  private async actionIcon(paused: boolean): Promise<image.PixelMap> {
+    const cached = paused ? this.resumeIcon : this.pauseIcon;
+    if (cached) return cached;
+    const side = 80;
+    const pixels = new Uint8Array(side * side * 4);
+    for (let i = 0; i < side * side; i++) {
+      const x = (i % side) - 39.5;
+      const y = Math.floor(i / side) - 39.5;
+      const radius = Math.sqrt(x * x + y * y);
+      const glyph = paused ? x >= -11 && x + Math.abs(y) * 1.6 <= 19 :
+        Math.abs(y) < 16 && Math.abs(Math.abs(x) - 9) < 5;
+      const offset = i * 4;
+      pixels[offset] = glyph ? 255 : 35;
+      pixels[offset + 1] = glyph ? 255 : 68;
+      pixels[offset + 2] = glyph ? 255 : 93;
+      pixels[offset + 3] = Math.round(255 * Math.min(1, Math.max(0, 39 - radius)));
+    }
+    const icon = await image.createPixelMap(pixels.buffer, {
+      size: { width: side, height: side }, pixelFormat: image.PixelMapFormat.RGBA_8888,
+      alphaType: image.AlphaType.UNPREMUL, editable: false
+    });
+    if (paused) this.resumeIcon = icon;
+    else this.pauseIcon = icon;
+    return icon;
+  }
   private async showTimer(id: number, seconds: number, paused: boolean, chinese: boolean,
-    click: WantAgent, title: string, label: string, color: string, key: string,
+    title: string, label: string, color: string, key: string,
     stage: string = '', cycle: number = 0, boundToFocus: boolean = false): Promise<number> {
     if (seconds > 28800) throw new Error('timer_live_duration_out_of_scope');
     if (this.qaLiveRightsDenied) return 1003500005;
-    this.subscribeControls();
     const timeMs = seconds * 1000;
-    const control: TimerControl = { token: util.generateRandomUUID(), key, paused, stage, cycle };
-    const toggle = await this.timerButton(id, control.token, 'togglePause');
-    const sideButton = paused ? await this.timerButton(id, control.token, 'finish') : toggle;
+    // Reuse actions across refreshes, but never across an owner, timer,
+    // pause state or pomodoro stage change. Never trust a command from a Want.
+    const store = await preferences.getPreferences(this.context, { name: 'timer_actions' });
+    const saved = await store.get(String(id), [] as string[]) as string[];
+    const state = `${key}|${paused}|${stage}|${cycle}|${boundToFocus}`;
+    const reuse = saved.length === 3 && saved[0] === state;
+    const control: TimerControl = { token: reuse ? saved[1] : util.generateRandomUUID(),
+      finishToken: reuse ? saved[2] : util.generateRandomUUID(), key, paused, stage, cycle };
+    const toggle = await this.timerButton(id, control.token);
     const endAction = boundToFocus ? (chinese ? '结束专注' : 'End focus') : (chinese ? '结束' : 'End');
+    // Live View rejects an explicitly undefined extensionData (native error 401).
+    const extension: liveViewManager.ExtensionData = paused ? {
+      type: liveViewManager.ExtensionType.EXTENSION_TYPE_CAPSULE_TEXT,
+      text: endAction, clickAction: await this.timerButton(id, control.finishToken)
+    } : {
+      type: liveViewManager.ExtensionType.EXTENSION_TYPE_COMMON_TEXT,
+      text: chinese ? '轻点暂停' : 'Tap to pause', clickAction: toggle
+    };
     const end = new Date(Date.now() + timeMs);
     const endLabel = `${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
     const detail = paused ? (chinese ? '轻点卡片继续' : 'Tap card to resume') :
@@ -574,12 +627,11 @@ export class FocusNoticeChannel implements MethodCallHandler {
       timer: { time: timeMs, isCountdown: true, isPaused: paused },
       liveViewData: {
         primary: { title: title, content: content,
-          extensionData: { type: liveViewManager.ExtensionType.EXTENSION_TYPE_CAPSULE_TEXT,
-            text: paused ? endAction : (chinese ? '暂停' : 'Pause'), clickAction: sideButton },
+          extensionData: extension,
           layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PICKUP,
             title: chinese ? '剩余时间' : 'Time remaining',
-            content: '${placeholder.timer}', descPic: await this.capsuleIcon() },
-          keepTime: 0, aliveTime: paused ? 28800 : Math.max(15, seconds), clickAction: paused ? toggle : click },
+            content: '${placeholder.timer}', descPic: await this.actionIcon(paused) },
+          keepTime: 0, aliveTime: paused ? 28800 : Math.max(15, seconds), clickAction: toggle },
         capsule: { type: liveViewManager.CapsuleType.CAPSULE_TYPE_TIMER, status: 1,
           icon: await this.capsuleIcon(), backgroundColor: paused ? '#FF484950' : color,
           isContentDisplayed: true, isTailIconDisplayed: false,
@@ -590,7 +642,14 @@ export class FocusNoticeChannel implements MethodCallHandler {
     let exists = false;
     try { await liveViewManager.getActiveLiveView(id); exists = true; } catch (_) {}
     const response = exists ? await liveViewManager.updateLiveView(live) : await liveViewManager.startLiveView(live);
-    if (response.resultCode === 0) this.controls.set(id, control);
+    if (response.resultCode === 0) {
+      this.controls.set(id, control);
+      this.dispatchControl(id);
+      if (!reuse) {
+        await store.put(String(id), [state, control.token, control.finishToken]);
+        await store.flush();
+      }
+    }
     return response.resultCode;
   }
 
@@ -605,7 +664,7 @@ export class FocusNoticeChannel implements MethodCallHandler {
     const cycleText = chinese ? `第 ${cycle} 轮` : `Cycle ${cycle}`;
     const seconds = paused ? remaining : Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
     try {
-      const code = await this.showTimer(liveId, seconds, paused, chinese, click, title, label,
+      const code = await this.showTimer(liveId, seconds, paused, chinese, title, label,
         stage === 'break' ? '#FF225550' : '#FF39365A', key, stage, cycle, !independent || boundToFocus);
       if (code !== 0) throw new Error('pomodoro_live_unavailable');
       await this.cancelNotice(snapshotId);

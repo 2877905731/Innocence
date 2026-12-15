@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:innocence_flutter/core/platform/focus_notice_bridge.dart';
+import 'package:innocence_flutter/features/focus/domain/models/pomodoro_timer.dart';
 import 'package:innocence_flutter/core/local/summary_preview.dart';
 import 'package:innocence_flutter/features/home/presentation/pages/summary_page.dart';
 import 'package:innocence_flutter/features/plans/domain/models/plan_completion.dart';
@@ -30,6 +33,15 @@ import 'package:innocence_flutter/features/team/data/team_api.dart';
 const _completion = 'PUT plans/today/items/1/completion';
 
 /// Gates allow deterministic reordering without timing assertions or external traffic.
+class _LiveControls extends FocusNoticeBridge {
+  Future<void> Function(MethodCall)? dispatch;
+
+  @override
+  void setTimerControlHandler(Future<void> Function(MethodCall)? handler) {
+    dispatch = handler;
+  }
+}
+
 class _Api extends ApiClient {
   _Api({super.baseUrl}) : super(offlineOnly: true);
   bool active = false, paused = false;
@@ -41,6 +53,7 @@ class _Api extends ApiClient {
   int previewOwner = 7;
   bool inTeam = true;
   bool missingStats = false;
+  List<Map<String, dynamic>> archives = [];
   bool missing = false, checked = false, second = false, conflict = false;
   int revision = 0;
   final writes = <Map<String, dynamic>>[];
@@ -101,7 +114,7 @@ class _Api extends ApiClient {
           ]
         };
       case 'plans/day-templates':
-        return [];
+        return archives;
       case 'team/current':
         return inTeam
             ? {
@@ -239,6 +252,13 @@ class _Api extends ApiClient {
 }
 
 class _AwaitableStore extends OfflineStore {
+  Completer<void>? pomodoroLoad;
+  @override
+  Future<PomodoroTimer> loadPomodoro(String owner) async {
+    if (pomodoroLoad != null) await pomodoroLoad!.future;
+    return super.loadPomodoro(owner);
+  }
+
   bool failInsert = false;
   @override
   Future<void> enqueueCompletion(String owner, PlanCompletion operation) async {
@@ -264,7 +284,9 @@ void main() {
   late SharedPreferences prefs;
   late AuthLocalStorage local;
   late String scope;
+  late _LiveControls controls;
   SessionController createSession({bool realtime = false}) => SessionController(
+      focusNoticeBridge: controls = _LiveControls(),
       enableHomeSync: realtime,
       authApi: AuthApi(apiClient: api),
       localStorage: local,
@@ -314,6 +336,49 @@ void main() {
     session.dispose();
     await store.close();
   });
+
+  test('today archive view shares pending reads and drops results on logout',
+      () async {
+    const path = 'plans/day-templates';
+    final gate = api.hold(path);
+    api.archives = [
+      {'id': 1, 'templateName': 'Weekday', 'items': api.plan(true)['items']}
+    ];
+    await session.initialize();
+    await until(() => api.calls.contains(path));
+    final read = session.loadTodayArchives;
+    final pending = read();
+    gate.complete();
+    final archive = (await pending).single;
+    expect(api.calls.where((key) => key == path), hasLength(1));
+    expect(archive.draftFor(session.todayPlan)!.completedCount, 0);
+    expect(api.writes, isEmpty);
+    final stale = api.hold(path);
+    final lateRead = read();
+    await session.logout();
+    stale.complete();
+    await expectLater(lateRead, throwsStateError);
+    await expectLater(read(), throwsStateError);
+    expect(session.weeklyTemplates, isEmpty);
+    expect(api.writes, isEmpty);
+  });
+
+  for (final status in [401, 403]) {
+    test('today archive read denied with $status does not write the day',
+        () async {
+      const path = 'plans/day-templates';
+      await session.initialize();
+      await until(() => api.calls.contains(path));
+      api.failures[path] = status;
+      final day = session.todayPlan;
+      await expectLater(
+          session.loadTodayArchives(),
+          throwsA(isA<ApiException>()
+              .having((e) => e.statusCode, 'status', status)));
+      expect(session.todayPlan, same(day));
+      expect(api.writes, isEmpty);
+    });
+  }
 
   for (final outcome in ['ready', 'logout', 'other account', 'failure']) {
     test('home is usable while offline import preview is pending: $outcome',
@@ -537,6 +602,55 @@ void main() {
     await tester.pump();
     expect(find.text('Fresh 3'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test(
+      'live card tolerates slow replies and rejects stale or duplicate actions',
+      () async {
+    final loading = store.pomodoroLoad = Completer<void>();
+    await session.initialize();
+    await session.startFocusSession(
+        endTime: DateTime.now().add(const Duration(minutes: 20)));
+    Future<void> tap(bool paused,
+            {String? key = 'user:7/17', String command = 'togglePause'}) =>
+        controls.dispatch!(MethodCall('timerControl', {
+          'command': command,
+          'key': key,
+          'paused': paused,
+          'independent': false,
+          'stage': '',
+          'cycle': 0,
+        }));
+    await tap(false, key: null);
+    await tap(false, key: 'user:8/17');
+    await tap(false, key: 'user:7/16');
+    await tap(false, command: 'finish');
+    expect(api.calls, isNot(contains('POST focus/session/pause')));
+    expect(api.calls, isNot(contains('POST focus/session/finish')));
+    expect(session.focusSession.sessionId, 17);
+    expect(session.focusSession.active, true);
+    expect(session.isBusy, false);
+    expect(session.status, SessionStatus.authenticated);
+    expect(session.pomodoro.busy, true);
+    for (final paused in [false, true]) {
+      final action = paused ? 'resume' : 'pause';
+      final key = 'POST focus/session/$action';
+      final gate = api.hold(key);
+      final pending = tap(paused);
+      expect(session.focusSession.paused, !paused);
+      await tap(paused);
+      expect(api.paused, paused);
+      gate.complete();
+      await pending;
+      await tap(paused);
+      expect(api.paused, !paused);
+      expect(api.calls.where((e) => e == key), hasLength(1));
+    }
+    api.failures['POST focus/session/pause'] = 403;
+    await tap(false);
+    loading.complete();
+    expect(session.focusSession.paused, false);
+    expect(session.lastOperationError?.statusCode, 403);
   });
 
   test(
