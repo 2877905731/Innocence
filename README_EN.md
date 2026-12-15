@@ -27,11 +27,11 @@ Innocence is built with Flutter and Spring Boot and currently targets Windows de
 |---|---|---|
 | Windows x64 · v1.3.9 | [Installer](https://github.com/2877905731/Innocence/releases/download/v1.3.9/Innocence-v1.3.9-windows-x64-setup.exe) · [Portable ZIP](https://github.com/2877905731/Innocence/releases/download/v1.3.9/Innocence-v1.3.9-windows-x64-portable.zip) | Online desktop edition; installer has no Authenticode signature |
 | Android 7.0+ · v1.3.9 | [Online APK](https://github.com/2877905731/Innocence/releases/download/v1.3.9/Innocence-v1.3.9-android-online.apk) | View the latest daily analysis and import saved task archives into today's plan. Signed with the original release key |
-| HarmonyOS tablet online edition · v1.3.9 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.9-harmonyos.1) | Unsigned AOT; requires a matching device profile, signing, and DevEco/HDC |
+| HarmonyOS tablet online edition · v1.3.10 | [ARM64 Release HAP](https://github.com/2877905731/Innocence/releases/tag/v1.3.10-harmonyos.1) | Unsigned AOT; requires a matching device profile, signing, and DevEco/HDC |
 
 [Android v1.3.9 release notes](https://github.com/2877905731/Innocence/releases/tag/v1.3.9) · [Android SHA256](https://github.com/2877905731/Innocence/releases/download/v1.3.9/SHA256SUMS.txt) · [Windows v1.3.9](https://github.com/2877905731/Innocence/releases/tag/v1.3.9) · [Changelog](CHANGELOG.md)
 
-Version 1.3.9 shows the latest day first and lets you browse and import task archives from Today's Plan. On HarmonyOS, tap the Live View to open the app and pause or resume the timer. Online accounts can check for updates in Settings. Versions through 1.3.3 require a manual upgrade first.
+Version 1.3.9 shows the latest day first and lets you browse and import task archives from Today's Plan. On HarmonyOS v1.3.10, pause or resume the timer in the Live View without opening the app. Online accounts can check for updates in Settings. Versions through 1.3.3 require a manual upgrade first.
 
 Sign in with a server account or choose local mode. Local data is uploaded only after previewing and confirming the target account. Keep the installed app and its data when updating. Physical-device/OEM/Vulkan checks and long-running performance remain in progress.
 
@@ -44,7 +44,7 @@ Sign in with a server account or choose local mode. Local data is uploaded only 
 - Core interaction foundations for authentication, profiles, settings, memos, statistics, notifications, friends, and teams.
 - Backend business data is isolated by the currently authenticated user.
 - Windows chat supports model discovery from an address and key, plus confirmed local actions. Live-provider and complete device checks remain pending.
-- On HarmonyOS tablets, expand a focus or pomodoro Live View to see the time remaining, pause, resume, or end the timer. Linked timers update together. Sign the public HAP on a computer before installation. [Release notes](https://github.com/2877905731/Innocence/releases/tag/v1.3.9-harmonyos.1)
+- On HarmonyOS tablets, expand a focus or pomodoro Live View to see the time remaining, pause, resume, or end the timer. Linked timers update together. Sign the public HAP on a computer before installation. [Release notes](https://github.com/2877905731/Innocence/releases/tag/v1.3.10-harmonyos.1)
 
 ## Repository Layout
 

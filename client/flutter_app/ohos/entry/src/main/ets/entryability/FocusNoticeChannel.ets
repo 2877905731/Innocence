@@ -1,10 +1,10 @@
 import { FlutterEngine, MethodCall, MethodChannel, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
-import { common, wantAgent, WantAgent, Want } from '@kit.AbilityKit';
+import { common, wantAgent, Want, WantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { liveViewManager } from '@kit.LiveViewKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { image } from '@kit.ImageKit';
@@ -41,33 +41,28 @@ export class FocusNoticeChannel implements MethodCallHandler {
   private qaLiveRightsDenied = false;
   private pauseIcon?: image.PixelMap;
   private resumeIcon?: image.PixelMap;
-  private pendingActions = new Map<number, string>();
+  private static active?: FocusNoticeChannel;
   private controls = new Map<number, TimerControl>();
 
   constructor(context: common.UIAbilityContext, engine: FlutterEngine) {
     this.context = context;
     this.channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), 'innocence/focus_notice');
     this.channel.setMethodCallHandler(this);
+    FocusNoticeChannel.active = this;
     hilog.info(0x0000, 'FocusNotice', 'Focus notification channel registered');
   }
 
-  // A cold start can deliver the Want before Flutter restores the signed-in
-  // timer. Only resolve an opaque action against a published, current snapshot.
-  handleTimerWant(want: Want): void {
-    if (want.action !== this.context.abilityInfo.bundleName + '.TIMER_CONTROL') return;
-    const id = want.parameters?.['liveId'];
-    const token = want.parameters?.['timerAction'];
-    if (typeof id !== 'number' || (id !== 7314 && id !== 7315 && id !== 7317) ||
-      typeof token !== 'string' || token.length !== 36) return;
-    this.pendingActions.set(id, token);
-    this.dispatchControl(id);
+  static handleTimerWant(want: Want): void {
+    FocusNoticeChannel.active?.dispatchControl(want);
   }
 
-  private dispatchControl(id: number): void {
-    const token = this.pendingActions.get(id);
+  private dispatchControl(want: Want): void {
+    if (want.action !== this.context.abilityInfo.bundleName + '.TIMER_CONTROL') return;
+    const id = want.parameters?.['liveId'] as number;
+    const token = want.parameters?.['timerAction'] as string;
+    if (typeof id !== 'number' || typeof token !== 'string' || token.length !== 36) return;
     const control = this.controls.get(id);
-    if (!token || !control) return;
-    this.pendingActions.delete(id);
+    if (!control) return;
     const finish = control.paused && token === control.finishToken;
     if (!finish && token !== control.token) return;
     const args = new Map<string, Object>();
@@ -83,7 +78,7 @@ export class FocusNoticeChannel implements MethodCallHandler {
 
   detach(): void {
     this.controls.clear();
-    this.pendingActions.clear();
+    if (FocusNoticeChannel.active === this) FocusNoticeChannel.active = undefined;
     this.channel.setMethodCallHandler(null);
   }
 
@@ -513,12 +508,6 @@ export class FocusNoticeChannel implements MethodCallHandler {
 
   private async stopLiveView(id: number = FocusNoticeChannel.LIVE_ID): Promise<void> {
     this.controls.delete(id);
-    this.pendingActions.delete(id);
-    const store = await preferences.getPreferences(this.context, { name: 'timer_actions' });
-    if (await store.has(String(id))) {
-      await store.delete(String(id));
-      await store.flush();
-    }
     try { await liveViewManager.getActiveLiveView(id); } catch (_) { return; }
     // The getter includes default/invalid optional values and UINT_MAX sequence.
     // Send a fresh valid payload and explicitly end the capsule as well.
@@ -557,7 +546,7 @@ export class FocusNoticeChannel implements MethodCallHandler {
   private timerButton(id: number, token: string): Promise<WantAgent> {
     const bundle = this.context.abilityInfo.bundleName;
     return wantAgent.getWantAgent({
-      wants: [{ bundleName: bundle, abilityName: 'EntryAbility', action: bundle + '.TIMER_CONTROL',
+      wants: [{ bundleName: bundle, abilityName: 'TimerActionAbility', action: bundle + '.TIMER_CONTROL',
         parameters: { liveId: id, timerAction: token } }],
       operationType: wantAgent.OperationType.START_ABILITY,
       requestCode: parseInt(token.slice(0, 7), 16),
@@ -575,13 +564,22 @@ export class FocusNoticeChannel implements MethodCallHandler {
       const x = (i % side) - 39.5;
       const y = Math.floor(i / side) - 39.5;
       const radius = Math.sqrt(x * x + y * y);
-      const glyph = paused ? x >= -11 && x + Math.abs(y) * 1.6 <= 19 :
-        Math.abs(y) < 16 && Math.abs(Math.abs(x) - 9) < 5;
+      // Let the system's own blurred background show through. The faint rim
+      // follows the top light. Round the bars and soften the triangle edges.
+      const light = (40 - y) / side;
+      const disc = Math.min(1, Math.max(0, 38.5 - radius));
+      const rim = Math.max(0, 1 - Math.abs(radius - 37.6));
+      const glass = disc * (0.105 + light * 0.085 + rim * (0.16 + light * 0.24));
+      const dx = Math.max(0, Math.abs(Math.abs(x) - 8.5) - 1);
+      const dy = Math.max(0, Math.abs(y) - 11);
+      const distance = paused ? Math.min(x + 10, (18 - x - 1.6 * Math.abs(y)) / 1.89) :
+        3.8 - Math.sqrt(dx * dx + dy * dy);
+      const coverage = Math.min(1, Math.max(0, distance + 0.5));
       const offset = i * 4;
-      pixels[offset] = glyph ? 255 : 35;
-      pixels[offset + 1] = glyph ? 255 : 68;
-      pixels[offset + 2] = glyph ? 255 : 93;
-      pixels[offset + 3] = Math.round(255 * Math.min(1, Math.max(0, 39 - radius)));
+      pixels[offset] = 255;
+      pixels[offset + 1] = 255;
+      pixels[offset + 2] = 255;
+      pixels[offset + 3] = Math.round(255 * (glass + (1 - glass) * coverage));
     }
     const icon = await image.createPixelMap(pixels.buffer, {
       size: { width: side, height: side }, pixelFormat: image.PixelMapFormat.RGBA_8888,
@@ -596,29 +594,21 @@ export class FocusNoticeChannel implements MethodCallHandler {
     stage: string = '', cycle: number = 0, boundToFocus: boolean = false): Promise<number> {
     if (seconds > 28800) throw new Error('timer_live_duration_out_of_scope');
     if (this.qaLiveRightsDenied) return 1003500005;
+    if (FocusNoticeChannel.active !== this) throw new Error('timer_channel_detached');
     const timeMs = seconds * 1000;
-    // Reuse actions across refreshes, but never across an owner, timer,
-    // pause state or pomodoro stage change. Never trust a command from a Want.
-    const store = await preferences.getPreferences(this.context, { name: 'timer_actions' });
-    const saved = await store.get(String(id), [] as string[]) as string[];
-    const state = `${key}|${paused}|${stage}|${cycle}|${boundToFocus}`;
-    const reuse = saved.length === 3 && saved[0] === state;
-    const control: TimerControl = { token: reuse ? saved[1] : util.generateRandomUUID(),
-      finishToken: reuse ? saved[2] : util.generateRandomUUID(), key, paused, stage, cycle };
+    // Reuse a capability only for the same timer state in this engine. The
+    // Want never supplies the account, timer key, expected state or command.
+    const old = this.controls.get(id);
+    const control: TimerControl = old && old.key === key && old.paused === paused &&
+      old.stage === stage && old.cycle === cycle ? old : {
+        token: util.generateRandomUUID(), finishToken: util.generateRandomUUID(), key, paused, stage, cycle
+      };
     const toggle = await this.timerButton(id, control.token);
     const endAction = boundToFocus ? (chinese ? '结束专注' : 'End focus') : (chinese ? '结束' : 'End');
-    // Live View rejects an explicitly undefined extensionData (native error 401).
-    const extension: liveViewManager.ExtensionData = paused ? {
-      type: liveViewManager.ExtensionType.EXTENSION_TYPE_CAPSULE_TEXT,
-      text: endAction, clickAction: await this.timerButton(id, control.finishToken)
-    } : {
-      type: liveViewManager.ExtensionType.EXTENSION_TYPE_COMMON_TEXT,
-      text: chinese ? '轻点暂停' : 'Tap to pause', clickAction: toggle
-    };
     const end = new Date(Date.now() + timeMs);
     const endLabel = `${end.getHours().toString().padStart(2, '0')}:${end.getMinutes().toString().padStart(2, '0')}`;
     const detail = paused ? (chinese ? '轻点卡片继续' : 'Tap card to resume') :
-      (chinese ? `预计 ${endLabel} 结束` : `Ends at ${endLabel}`);
+      (chinese ? `预计 ${endLabel} 结束 · 轻点暂停` : `Ends at ${endLabel} · Tap to pause`);
     const content: liveViewManager.RichText[] = [];
     if (cycle > 0) content.push({ text: chinese ? `第 ${cycle} 轮 · ` : `Cycle ${cycle} · ` });
     content.push({ text: detail });
@@ -627,7 +617,6 @@ export class FocusNoticeChannel implements MethodCallHandler {
       timer: { time: timeMs, isCountdown: true, isPaused: paused },
       liveViewData: {
         primary: { title: title, content: content,
-          extensionData: extension,
           layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PICKUP,
             title: chinese ? '剩余时间' : 'Time remaining',
             content: '${placeholder.timer}', descPic: await this.actionIcon(paused) },
@@ -639,17 +628,20 @@ export class FocusNoticeChannel implements MethodCallHandler {
           time: timeMs, isCountdown: true, isPaused: paused }
       }
     };
+    // A card cannot control a terminated Flutter engine.
+    if (deviceInfo.sdkApiVersion >= 26) {
+      live.lifeCycleMode = liveViewManager.LifeCycleMode.AUTO_STOP_WHEN_APP_TERMINATE;
+    }
+    // Live View updates merge omitted fields. Explicitly clear the paused
+    // action on resume or the system keeps a stale End button.
+    live.liveViewData.primary.extensionData = paused ? {
+      type: liveViewManager.ExtensionType.EXTENSION_TYPE_CAPSULE_TEXT,
+      text: endAction, clickAction: await this.timerButton(id, control.finishToken)
+    } : { type: liveViewManager.ExtensionType.EXTENSION_TYPE_DEFAULT };
     let exists = false;
     try { await liveViewManager.getActiveLiveView(id); exists = true; } catch (_) {}
     const response = exists ? await liveViewManager.updateLiveView(live) : await liveViewManager.startLiveView(live);
-    if (response.resultCode === 0) {
-      this.controls.set(id, control);
-      this.dispatchControl(id);
-      if (!reuse) {
-        await store.put(String(id), [state, control.token, control.finishToken]);
-        await store.flush();
-      }
-    }
+    if (response.resultCode === 0) this.controls.set(id, control);
     return response.resultCode;
   }
 

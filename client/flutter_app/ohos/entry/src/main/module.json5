@@ -32,6 +32,16 @@
             ]
           }
         ]
+      },
+      {
+        "name": "TimerActionAbility",
+        "srcEntry": "./ets/entryability/TimerActionAbility.ets",
+        "launchType": "multiton",
+        "exported": false,
+        "excludeFromMissions": true,
+        "removeMissionAfterTerminate": true,
+        "startWindowIcon": "$media:timer_action",
+        "startWindowBackground": "$color:timer_transparent"
       }
     ],
     "requestPermissions": [
